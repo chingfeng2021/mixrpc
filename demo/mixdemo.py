@@ -23,7 +23,7 @@ from pathlib import Path
 
 import httpx
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, JSONResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 
 HERE = Path(__file__).resolve().parent
 MIX = "http://127.0.0.1:8795"
@@ -89,6 +89,14 @@ class MixError(Exception):
     pass
 
 
+def _note(msg: str) -> None:
+    try:
+        with open(Path.home() / "tools-api" / "mixdemo.err", "a") as f:
+            f.write(f"{datetime.now(timezone.utc).isoformat(timespec='seconds')} {msg}\n")
+    except OSError:
+        pass
+
+
 async def rpc(method: str, params: list) -> tuple[object, int]:
     """One read-only JSON-RPC call through the mixnet. Returns (result, ms)."""
     global _fwd
@@ -98,13 +106,22 @@ async def rpc(method: str, params: list) -> tuple[object, int]:
     if _fwd >= GLOBAL_DAILY:
         raise MixError("daily demo budget used up, try again tomorrow (UTC)")
     _fwd += 1
-    try:
-        async with _rpc_sem:   # the tunnel handles calls best a couple at a time
-            t = time.monotonic()
-            r = await _client().post(MIX + "/rpc", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
-    except httpx.HTTPError as e:
-        raise MixError(f"mixrpc unreachable ({type(e).__name__})")
-    ms = int((time.monotonic() - t) * 1000)
+    for attempt in (1, 2):   # one retry: the tunnel occasionally drops a single request; still never a clearnet fallback
+        try:
+            async with _rpc_sem:   # the tunnel handles calls best a couple at a time
+                t = time.monotonic()
+                r = await _client().post(MIX + "/rpc", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
+        except httpx.HTTPError as e:
+            if attempt == 1:
+                await asyncio.sleep(1.5)
+                continue
+            raise MixError(f"mixrpc unreachable ({type(e).__name__})")
+        ms = int((time.monotonic() - t) * 1000)
+        if r.status_code == 200:
+            break
+        _note(f"rpc {method} -> {r.status_code} {r.text[:160]!r} attempt {attempt}")
+        if attempt == 1:
+            await asyncio.sleep(1.5)
     if r.status_code != 200:
         raise MixError("mixnet tunnel is restarting (fails closed, never falls back to clearnet); retry in ~15 s")
     j = r.json()
@@ -280,7 +297,7 @@ In {_e(rp.get("exitEqualsDirect"))} sessions did the exit IP equal the real IP. 
 <h1>mixrpc — a private RPC endpoint for BNB Chain agents</h1>
 <p class="sub">Every JSON-RPC call leaves our server inside the <b>Nym mixnet</b>. The BSC node sees a mixnet exit IP, never the caller's.
 A bypass guard proves no request slipped out over the clearnet. Works with ethers, web3, or any AI agent through MCP.</p>
-<p><a class="btn" href="{BASE}/run">▶ Run the live demo</a><a class="btn ghost" href="#mcp">Use it from an AI agent (MCP)</a><a class="btn ghost" href="{REPO}">Source on GitHub</a></p>
+<p><a class="btn" href="{BASE}/run">▶ Run the live demo</a><a class="btn ghost" href="{BASE}/video">Watch the 2-min video</a><a class="btn ghost" href="#mcp">Use it from an AI agent (MCP)</a><a class="btn ghost" href="{REPO}">Source on GitHub</a></p>
 <p class="dim">The demo takes 3–10 seconds: that is the mixnet's latency cost, not a hang. {live}</p>
 
 <h2>What the demo does, live, on mainnet</h2>
@@ -330,6 +347,29 @@ async def run_json(request: Request):
     out = await run_demo()
     _log(request, "run.json", 200 if out["allOk"] else 503)
     return JSONResponse(out, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
+
+
+VIDEO = Path.home() / "tools-api" / "mixrpc-pitch.webm"
+
+
+@router.get("/t/mixrpc/pitch.webm")
+async def pitch_file(request: Request):
+    if not VIDEO.exists():
+        return JSONResponse({"error": "not_found"}, status_code=404)
+    _log(request, "pitch.webm", 200)
+    return FileResponse(VIDEO, media_type="video/webm", headers={"Cache-Control": "public, max-age=3600"})
+
+
+@router.get("/t/mixrpc/video")
+async def pitch_page(request: Request):
+    _log(request, "video", 200)
+    return _doc("mixrpc — 2-minute video pitch", f"""
+<span class="tag">video pitch · 2 min · captions, no audio</span>
+<h1>mixrpc in two minutes</h1>
+<video controls preload="metadata" style="width:100%;border-radius:12px;border:1px solid #232b3b;background:#000" src="{BASE}/pitch.webm"></video>
+<p class="dim">A screen recording of the live service on BNB Smart Chain mainnet. Nothing is mocked: the same demo runs for you below.</p>
+<p><a class="btn" href="{BASE}/run">▶ Run the live demo yourself</a><a class="btn ghost" href="{BASE}/pitch.webm">Download (.webm)</a><a class="btn ghost" href="{REPO}">Source</a></p>
+""")
 
 
 def _host_role(h: str) -> str:

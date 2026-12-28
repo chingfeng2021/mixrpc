@@ -61,7 +61,7 @@ Real origin: ${directIps.join(', ')} (${good[0]?.directCountry}). The BSC RPC no
 
 ## Outbound flow inventory (mixnet vs clearnet)
 
-Every outbound connection the service makes, where it goes, and why. Live copy: \`GET /status\` → \`guard.clearnetHosts\` (every host the process ever opened a direct socket to) and \`guard.clearnetAfterArm\` (must stay empty).
+Every outbound connection the service makes, where it goes, and why. Live copy: \`GET /status\` → \`guard.clearnetHosts\` (every host the process ever opened a direct socket to) \`guard.clearnetAfterArm\` (app-level direct connects after the tunnel is armed — must stay empty), \`guard.nymInfraAfterArm\` (Nym topology refresh / entry-gateway reconnects, the exceptions listed below) and \`guard.selfTestAfterArm\` (the deliberate \`/leaktest\` request).
 
 | Flow | Destination | Route | When | Why / exception |
 |---|---|---|---|---|

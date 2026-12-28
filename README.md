@@ -63,6 +63,16 @@ can die silently while still reporting "connected"). It never falls back to clea
 `guard.clean=true` means: since the tunnel armed, **zero** app traffic went to
 the clearnet — the bypass-prevention evidence the routing report (25%) asks for.
 
+### `GET /heads?n=3`  — live BSC blocks over a mixnet WebSocket, `v:1`
+Opens `wss://bsc-rpc.publicnode.com` **through the mixnet** (`MixWebSocket`), sends
+`eth_subscribe(newHeads)`, returns the next `n` (1–10) block headers, closes. `ms` = time since the call started.
+```json
+{"v":1,"via":"nym-mixnet","transport":"wss","openMs":8680,"subscribedMs":9096,"firstHeadMs":9387,
+ "heads":[{"number":142053517,"hash":"0x461d…12c6","timestamp":1798492210,"ms":9387}, …],"end":"count","ok":true}
+```
+`GET /heads/stream` is the same subscription as Server-Sent Events (`data: {number,hash,timestamp,ms}` per block,
+then `event: end`), capped at 60 s; at most 2 live subscriptions (else HTTP 429). Fail-closed like `/rpc`.
+
 ### `GET /leaktest`  — live bypass-detection proof, `v:1`
 Makes ONE deliberate clearnet request (to example.com) and reports whether the guard caught it.
 The test connect is tagged and does **not** count as an app leak (`/status` `guard.clean` stays true;
@@ -85,10 +95,10 @@ PATH=/home/habitat/opt/node-v22.24.0-linux-x64/bin:$PATH node src/server.mjs
 Tunnel takes ~7–18s to come up. Memory steady ~140 MB (safe on this 2 GB box).
 
 ## Files
-- `src/tunnel.mjs` — Nym mix-fetch wrapper: startTunnel / mfetch / status / sampleExit.
+- `src/tunnel.mjs` — Nym mix-fetch wrapper: startTunnel / mfetch / mheads (WebSocket) / status / sampleExit.
 - `src/guard.mjs`  — bypass guard: records every direct TCP connect; after the
   tunnel arms, any non-Nym connect is a counted leak.
-- `src/server.mjs` — the `/rpc` + `/status` HTTP contract above.
+- `src/server.mjs` — the `/rpc` + `/heads` + `/status` HTTP contract above.
 - `scratch/`       — throwaway probes (gitignored).
 
 ## Known gaps / next

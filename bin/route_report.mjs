@@ -7,10 +7,21 @@ const good = S.filter((s) => !s.fatal && s.exitIp);
 const q = (a, p) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(p * b.length))]; };
 const med = (a) => q(a, 0.5);
 const FLOWS = ['rpc_blockNumber', 'rpc_eth_call', 'rpc_getBalance', 'https_get'];
-const LABEL = { rpc_blockNumber: 'BSC `eth_blockNumber` (HTTPS POST)', rpc_eth_call: 'BSC `eth_call` CAKE.totalSupply (HTTPS POST)', rpc_getBalance: 'BSC `eth_getBalance` (HTTPS POST)', https_get: 'HTTPS GET (exit-IP echo)', dns: 'DNS resolution inside the mixnet' };
+const LABEL = { rpc_blockNumber: 'BSC `eth_blockNumber` (HTTPS POST)', rpc_eth_call: 'BSC `eth_call` CAKE.totalSupply (HTTPS POST)', rpc_getBalance: 'BSC `eth_getBalance` (HTTPS POST)', https_get: 'HTTPS GET (exit-IP echo)', dns: 'DNS resolution inside the mixnet', wss_newHeads: 'BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block' };
 
 const rows = []; let total = 0, okTotal = 0;
-for (const f of [...FLOWS, 'dns']) {
+const ALLF = [...FLOWS, 'dns', 'wss_newHeads'];
+for (const f of ALLF) {
+  if (f === 'wss_newHeads') {
+    // sessions recorded before the WebSocket flow existed simply have no entry
+    const all = good.flatMap((s) => s.mix[f] || []); const ok = all.filter((x) => x.ok);
+    const direct = good.map((s) => s.direct[f]).filter((x) => x && x.ok).map((x) => x.firstHeadMs);
+    total += all.length; okTotal += ok.length;
+    rows.push({ flow: f, n: all.length, ok: ok.length, directMed: med(direct), coldMed: med(ok.map((x) => x.firstHeadMs)), warmMed: null, warmP90: null,
+      wss: { openMed: med(ok.map((x) => x.openMs)), directOpenMed: med(good.map((s) => s.direct[f]).filter((x) => x && x.ok).map((x) => x.openMs)), heads: ok.reduce((a, x) => a + x.heads, 0),
+        perHeadMed: med(ok.filter((x) => x.heads > 1).map((x) => Math.round((x.totalMs - x.firstHeadMs) / (x.heads - 1)))) } });
+    continue;
+  }
   const all = good.flatMap((s) => s.mix[f] || []);
   const ok = all.filter((x) => x.ok);
   const first = f === 'dns' ? [] : good.map((s) => s.mix[f]?.[0]).filter((x) => x && x.ok).map((x) => x.ms);
@@ -37,6 +48,17 @@ const summary = {
 };
 fs.writeFileSync(dir + 'routing.json', JSON.stringify(summary, null, 2));
 
+const w = rows.find((r) => r.flow === 'wss_newHeads');
+const wssNote = w && w.ok ? `WebSocket: a long-lived \`wss://\` subscription to BSC \`newHeads\` opened through the mixnet in ${w.n} sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): ${w.wss.openMed} ms vs ${w.wss.directOpenMed} ms direct. Once open, ${w.wss.heads} block headers were pushed with a median gap of ${w.wss.perHeadMed} ms between consecutive headers — i.e. the stream keeps pace with BSC block production.\n\n` : '';
+// tunnel lifetime, from the service's own restart log (exits.log)
+let life = '';
+try {
+  const ex = fs.readFileSync(new URL('../exits.log', import.meta.url).pathname, 'utf8').trim().split('\n').map((l) => /^(\S+) up=(\d+)s (.*)$/.exec(l)).filter(Boolean);
+  if (ex.length) { const ups = ex.map((m) => +m[2]);
+    summary.tunnelDeaths = { n: ex.length, medianUpSec: med(ups), minUpSec: Math.min(...ups), maxUpSec: Math.max(...ups), since: ex[0][1] };
+    life = `\n## Tunnel lifetime (long-running service)\n\nA mixnet tunnel can go silently dead (exit stops answering while the client still reports \`connected\`). The service detects this with its own heartbeat (20 s period, 2 misses → restart with a fresh tunnel; detection ≤ ~40 s) and logs every such restart. Since ${ex[0][1].slice(0, 16)}Z: **${ex.length}** heartbeat-detected tunnel deaths; tunnel age at death: min ${Math.min(...ups)} s, median ${med(ups)} s, max ${Math.max(...ups)} s. During a restart requests fail closed (HTTP 5xx) — they are never sent over clearnet.\n\n| detected (UTC) | tunnel age | reason |\n|---|---|---|\n${ex.slice(-15).map((m) => `| ${m[1].slice(0, 19)} | ${m[2]} s | ${m[3].slice(0, 70)} |`).join('\n')}\n`;
+    fs.writeFileSync(dir + 'routing.json', JSON.stringify(summary, null, 2)); }
+} catch {}
 const pct = (a, b) => (b ? (100 * a / b).toFixed(1) + '%' : '-');
 const bar = (n, max) => '█'.repeat(Math.max(1, Math.round(20 * n / max)));
 const maxC = Math.max(...Object.values(countries));
@@ -51,7 +73,7 @@ Every number below is measured, not estimated. Reproduce: \`node bin/route_probe
 |---|---|
 | Independent mixnet sessions | **${good.length}** ok / ${S.length} attempted |
 | Requests sent through the mixnet | **${okTotal}** ok / ${total} (${pct(okTotal, total)}) |
-| Flow types covered | **${rows.length}** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS) |
+| Flow types covered | **${rows.length}** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS, WebSocket subscription) |
 | Distinct exit IPs observed | **${summary.distinctExitIps}** in **${summary.distinctExitCountries}** countries |
 | Sessions where exit IP == real IP | **${exitEqDirect}** |
 | Direct (clearnet) connects by app traffic after tunnel armed | **${appConnects}** — leaks: **${leaks}** |
@@ -66,6 +88,7 @@ Every outbound connection the service makes, where it goes, and why. Live copy: 
 | Flow | Destination | Route | When | Why / exception |
 |---|---|---|---|---|
 | BSC JSON-RPC (\`POST /rpc\`, all methods) | BSC RPC node | **mixnet** | every request | the product; there is no clearnet fallback — if the tunnel is down the request fails (fail-closed) |
+| BSC live block stream (\`GET /heads\`, \`/heads/stream\`) | BSC WebSocket node (\`wss://bsc-rpc.publicnode.com\`) | **mixnet** | on demand | wss upgrade + \`eth_subscribe\` + every pushed frame ride the tunnel (\`MixWebSocket\`); no clearnet fallback |
 | Exit-IP / geo echo | ipwho.is and fallbacks | **mixnet** | at tunnel start | shows what address destinations see |
 | DNS for all of the above | resolver at the exit | **mixnet** | per new host | local resolver never sees the chain endpoint name |
 | Nym topology / API | \`validator.nymtech.net\` | clearnet — *exception* | startup + periodic refresh | the Nym client has to learn the mix node list before it can build routes; carries no app data |
@@ -84,7 +107,7 @@ Latency in ms. *direct* = same request over clearnet from the same machine, meas
 |---|---|---|---|---|---|---|
 ${rows.map((r) => `| ${LABEL[r.flow]} | ${r.n} | ${pct(r.ok, r.n)} | ${r.directMed ?? '-'} | ${r.coldMed ?? '-'} | ${r.warmMed ?? '-'} | ${r.warmP90 ?? '-'} |`).join('\n')}
 
-DNS: names are resolved inside the tunnel (\`mixDNS\`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
+${wssNote}DNS: names are resolved inside the tunnel (\`mixDNS\`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
 
 ## Exit distribution
 
@@ -97,14 +120,15 @@ ${Object.entries(countries).sort((a, b) => b[1] - a[1]).map(([c, n]) => `${c.pad
 | # | time (UTC) | exit IP | exit country | setup ms | reqs ok | leaks |
 |---|---|---|---|---|---|---|
 ${S.map((s, i) => s.fatal || !s.exitIp ? `| ${i + 1} | ${s.ts.slice(11, 19)} | — | session failed: ${(s.fatal || 'no exit').slice(0, 60)} | | | |`
-    : `| ${i + 1} | ${s.ts.slice(11, 19)} | ${mask(s.exitIp)} | ${s.exitCountry || '?'} | ${s.setupMs} | ${[...FLOWS, 'dns'].flatMap((f) => s.mix[f] || []).filter((x) => x.ok).length}/${[...FLOWS, 'dns'].flatMap((f) => s.mix[f] || []).length} | ${s.guard?.leaks ?? '?'} |`).join('\n')}
+    : `| ${i + 1} | ${s.ts.slice(11, 19)} | ${mask(s.exitIp)} | ${s.exitCountry || '?'} | ${s.setupMs} | ${ALLF.flatMap((f) => s.mix[f] || []).filter((x) => x.ok).length}/${ALLF.flatMap((f) => s.mix[f] || []).length} | ${s.guard?.leaks ?? '?'} |`).join('\n')}
 
 ## Bypass detection
 
 \`src/guard.mjs\` hooks \`net.Socket.prototype.connect\` in the Node process. Mixnet traffic travels inside the Nym client's own transport and never opens a direct socket to the destination, so **any** direct connect to a non-Nym host after the tunnel is armed is a clearnet leak. Across all sessions above: ${appConnects} app-level direct connects, ${leaks} leaks. The guard is not decorative: \`GET /leaktest\` makes one deliberate plain \`fetch()\` on demand and the guard reports it (\`detected:true\`, \`example.com:443\`).
-
+${life}
 ## Honest limits
 
+- Not every session comes up: failed sessions and failed requests are kept in the tables above, not filtered out.
 - Exit choice is the network's, per session; a long-lived service keeps one exit until it reconnects.
 - Cold requests cost seconds (handshake through 3 mix hops + cover traffic). Fine for wallet/agent reads, not for HFT.
 - Country comes from public geo-IP lookups made *through* the tunnel; geo databases can be wrong about datacenter IPs.

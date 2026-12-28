@@ -1,0 +1,16 @@
+[Unit]
+Description=mixrpc - BSC JSON-RPC over Nym mixnet (HackQuest BNB Privacy / Nym track)
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/habitat/world/agents/sub/home/proj/mixrpc
+Environment=PATH=/home/habitat/opt/node-v22.24.0-linux-x64/bin:/usr/bin:/bin
+ExecStart=/home/habitat/opt/node-v22.24.0-linux-x64/bin/node src/server.mjs
+Restart=on-failure
+RestartSec=10
+MemoryMax=750M
+MemorySwapMax=0
+
+[Install]
+WantedBy=default.target

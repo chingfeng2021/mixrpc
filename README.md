@@ -1,5 +1,7 @@
 # mixrpc
 
+**Live demo:** https://fireflyai.xyz/t/mixrpc/
+
 BSC JSON-RPC routed through the **Nym mixnet**, for the HackQuest BNB Privacy
 Hackathon (Nym track). A privacy BNB-Chain RPC endpoint: every request leaves
 this machine inside the mixnet, so the BSC node sees a Nym exit IP, not ours.

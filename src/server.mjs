@@ -34,7 +34,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url.startsWith('/status')) {
       const s = await status();
       const g = guard();
-      return sendJson(res, 200, { ...s, guard: { connects: g.connects.length, leaks: g.violations.length, clean: g.clean, selfTests: g.selfTests } });
+      return sendJson(res, 200, { ...s, guard: { connects: g.connects.length, leaks: g.violations.length, clean: g.clean, selfTests: g.selfTests, clearnetHosts: g.hosts, clearnetAfterArm: [...new Set(g.appConnects.map((c) => c.host))] } });
     }
     if (req.method === 'GET' && req.url === '/leaktest') {
       // on-demand proof that bypass detection works: one deliberate clearnet

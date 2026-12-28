@@ -259,7 +259,7 @@ def _doc(title: str, body: str, refresh: str = "") -> HTMLResponse:
             f'<footer>mixrpc · built for the HackQuest BNB Privacy Hackathon (Nym track) · read-only demo, rate limited · '
             f'<a href="{BASE}/">home</a> · <a href="{BASE}/run.json">JSON</a> · <a href="{REPO}">source</a></footer></main></body></html>')
     return HTMLResponse(page, headers={
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; media-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 

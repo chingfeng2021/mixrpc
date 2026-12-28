@@ -112,7 +112,7 @@ async def rpc(method: str, params: list) -> tuple[object, int]:
                 t = time.monotonic()
                 r = await _client().post(MIX + "/rpc", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
         except httpx.HTTPError as e:
-            if attempt == 1:
+            if attempt == 1 and time.monotonic() - t < 3:   # quick failure: retry; a timeout: do not make the caller wait twice
                 await asyncio.sleep(1.5)
                 continue
             raise MixError(f"mixrpc unreachable ({type(e).__name__})")
@@ -182,7 +182,13 @@ async def run_demo() -> dict:
                 steps.append({"label": label, "method": method, "ok": False, "ms": None, "raw": None, "value": str(e)})
                 return None
 
-        await step("Chain id", "eth_chainId", [], lambda r: f"{int(r, 16)} (BNB Smart Chain mainnet)")
+        first = await step("Chain id", "eth_chainId", [], lambda r: f"{int(r, 16)} (BNB Smart Chain mainnet)")
+        if first is None:   # tunnel is down or restarting: say so quickly instead of queueing six more timeouts
+            st = await _get("/status", timeout=5)
+            return {"v": 1, "ranAt": datetime.now(timezone.utc).isoformat(timespec="seconds"), "tookMs": int((time.time() - t0) * 1000),
+                    "cached": False, "origin": {"ip": st.get("directIp") or before.get("directIp"), "country": st.get("directCountry") or before.get("directCountry")},
+                    "mixExit": {"ip": None, "country": None}, "tunnelUptimeSec": None, "steps": steps, "allOk": False,
+                    "guard": st.get("guard") or before.get("guard") or {}, "leaktest": None, "tunnelUp": False}
         res = await asyncio.gather(
             step("Latest block", "eth_blockNumber", [], lambda r: f"{int(r, 16):,}"),
             step("Gas price", "eth_gasPrice", [], lambda r: f"{int(r, 16) / 1e9:g} gwei"),
@@ -402,10 +408,11 @@ async def run_html(request: Request):
                     for h in (g.get("clearnetHosts") or [])) or '<tr><td colspan="3" class="dim">none reported</td></tr>'
     same = d["origin"]["ip"] and d["origin"]["ip"] == d["mixExit"]["ip"]
     down = "" if d["tunnelUp"] else ('<div class="card"><b class="bad">The mixnet tunnel is restarting right now.</b> '
-                                     'mixrpc fails closed instead of falling back to a direct connection. Reload in about 15 seconds.</div>')
+                                     'mixrpc fails closed instead of falling back to a direct connection: no chain call left this server. '
+                                     'A fresh tunnel takes about 15 seconds; this page reloads itself.</div>')
     body = f"""
 <span class="tag">live result · BNB Smart Chain mainnet</span>
-<h1>{"All calls went through the mixnet" if d["allOk"] else "Demo ran with errors"}</h1>
+<h1>{"All calls went through the mixnet" if d["allOk"] else ("Tunnel restarting — failed closed, nothing leaked" if not d["tunnelUp"] else "Demo ran with errors")}</h1>
 <p class="dim">Ran at {_e(d["ranAt"])} in {_e(d["tookMs"])} ms{" · reused result from a few seconds ago" if d["cached"] else ""}.
 <a href="{BASE}/run">Run again</a></p>
 {down}
@@ -439,7 +446,8 @@ Full flow inventory: <a href="{REPO}/blob/main/report/ROUTING.md">ROUTING.md</a>
 
 <p><a class="btn" href="{BASE}/run">▶ Run again</a><a class="btn ghost" href="{BASE}/#mcp">Use it from an AI agent</a></p>
 """
-    return _doc("mixrpc live demo — BNB Chain through the Nym mixnet", body)
+    return _doc("mixrpc live demo — BNB Chain through the Nym mixnet", body,
+                refresh="" if d["tunnelUp"] else '<meta http-equiv="refresh" content="15">')
 
 
 # ------------------------------------------------------------------ MCP (JSON responses, stateless)

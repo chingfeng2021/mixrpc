@@ -43,9 +43,22 @@ Everything the demo page renders; it does not need to compute anything.
   "distinctExitIps": 1,
   "flows": 3,
   "tunnelUptimeSec": 15,
-  "guard": { "connects": 6, "leaks": 0, "clean": true }
+  "guard": { "connects": 7, "leaks": 0, "clean": true, "selfTests": 1,
+             "clearnetHosts": ["ipwho.is", "validator.nymtech.net", "<entry gateway>", "example.com"],
+             "clearnetAfterArm": [],
+             "nymInfraAfterArm": [],
+             "selfTestAfterArm": ["example.com"] },
+  "heartbeat": { "everySec": 20, "lastOkAgoSec": 7, "sent": 2, "failed": 0 }
 }
 ```
+
+`guard.clearnetAfterArm` lists app-level direct connects after the tunnel armed and must stay empty.
+Nym's own first hop (topology refresh, entry-gateway reconnect) is reported in `nymInfraAfterArm`,
+the deliberate `/leaktest` request in `selfTestAfterArm`.
+
+`heartbeat`: when no real request has succeeded for 20 s the service sends its own `eth_blockNumber`
+through the mixnet; two misses in a row and it exits so systemd starts a fresh tunnel (a Nym tunnel
+can die silently while still reporting "connected"). It never falls back to clearnet.
 
 `guard.clean=true` means: since the tunnel armed, **zero** app traffic went to
 the clearnet — the bypass-prevention evidence the routing report (25%) asks for.

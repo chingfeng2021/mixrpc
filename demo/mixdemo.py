@@ -304,7 +304,7 @@ In {_e(rp.get("exitEqualsDirect"))} sessions did the exit IP equal the real IP. 
 <h1>mixrpc — a private RPC endpoint for BNB Chain agents</h1>
 <p class="sub">Every JSON-RPC call leaves our server inside the <b>Nym mixnet</b>. The BSC node sees a mixnet exit IP, never the caller's.
 A bypass guard proves no request slipped out over the clearnet. Works with ethers, web3, or any AI agent through MCP.</p>
-<p><a class="btn" href="{BASE}/run">▶ Run the live demo</a><a class="btn ghost" href="{BASE}/video">Watch the 2-min video</a><a class="btn ghost" href="#mcp">Use it from an AI agent (MCP)</a><a class="btn ghost" href="{REPO}">Source on GitHub</a></p>
+<p><a class="btn" href="{BASE}/run">▶ Run the live demo</a><a class="btn ghost" href="{BASE}/heads">Live blocks (WebSocket over mixnet)</a><a class="btn ghost" href="{BASE}/video">Watch the 2-min video</a><a class="btn ghost" href="#mcp">Use it from an AI agent (MCP)</a><a class="btn ghost" href="{REPO}">Source on GitHub</a></p>
 <p class="dim">The demo takes 3–10 seconds: that is the mixnet's latency cost, not a hang. {live}</p>
 
 <h2>What the demo does, live, on mainnet</h2>
@@ -313,6 +313,7 @@ A bypass guard proves no request slipped out over the clearnet. Works with ether
 <tr><td>2</td><td>Sends 7 real read calls to BNB Smart Chain mainnet through the mixnet: chain id, latest block, gas price,
 a BEP-20 read (CAKE symbol and total supply), a wallet's BNB balance, and PancakeSwap pair reserves.</td></tr>
 <tr><td>3</td><td>Reads the <b>bypass guard</b>: how many app connections went to the clearnet since the tunnel armed (must be 0).</td></tr>
+<tr><td>+</td><td><a href="{BASE}/heads">Live blocks</a>: a WebSocket <code>newHeads</code> subscription opened inside the mixnet — streaming, not just request/response.</td></tr>
 <tr><td>4</td><td>Runs a <b>leak test</b>: makes one deliberate direct connection and shows the guard catching it.</td></tr>
 </table></div>
 {report_html}
@@ -354,6 +355,61 @@ async def run_json(request: Request):
     out = await run_demo()
     _log(request, "run.json", 200 if out["allOk"] else 503)
     return JSONResponse(out, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
+
+_heads_cache: dict = {"t": 0.0, "v": None}
+
+
+async def _heads() -> dict:
+    """Subscribe to BSC newHeads over a WebSocket that runs inside the mixnet; cached 10 s."""
+    now = time.time()
+    if _heads_cache["v"] and now - _heads_cache["t"] < 10:
+        return _heads_cache["v"]
+    async with _rpc_sem:
+        out = await _get("/heads?n=3", timeout=40)
+    if out.get("ok"):
+        _heads_cache.update(t=now, v=out)
+    return out
+
+
+@router.get("/t/mixrpc/heads.json")
+async def heads_json(request: Request):
+    if not _allow(request, "run", RUN_DAILY):
+        return _limited(request, "heads.json")
+    out = await _heads()
+    _log(request, "heads.json", 200 if out.get("ok") else 503)
+    return JSONResponse(out or {"ok": False, "error": "tunnel_restarting"}, status_code=200 if out.get("ok") else 503,
+                        headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
+
+
+@router.get("/t/mixrpc/heads")
+async def heads_html(request: Request):
+    if not _allow(request, "run", RUN_DAILY):
+        return _limited(request, "heads")
+    out = await _heads()
+    ok = bool(out.get("ok"))
+    _log(request, "heads", 200 if ok else 503)
+    if not ok:
+        return _doc("mixrpc — live blocks over the mixnet", f"""
+<h1>Live blocks over the mixnet</h1>
+<p><span class="bad">● the mixnet tunnel is restarting</span> — this page reloads by itself in 15 s. It never falls back to a direct connection.</p>
+<p><a class="btn ghost" href="{BASE}/">Back</a></p>""", refresh='<meta http-equiv="refresh" content="15">')
+    rows = "".join(
+        f'<tr><td class="n">{_e(h.get("number"))}</td><td><code>{_e(str(h.get("hash"))[:18])}…</code></td>'
+        f'<td class="n">{_e(h.get("timestamp"))}</td><td class="n">{_e(h.get("ms"))}</td></tr>' for h in out.get("heads", []))
+    return _doc("mixrpc — live blocks over the mixnet", f"""
+<span class="tag">WebSocket subscription · through the Nym mixnet</span>
+<h1>Live BNB Smart Chain blocks, streamed over the mixnet</h1>
+<p class="sub">Not polling: this opened a <b>wss://</b> connection <i>inside</i> the mixnet, sent <code>eth_subscribe("newHeads")</code>,
+and waited for the node to push new blocks. The node saw a mixnet exit, not this server.</p>
+<div class="row">
+<div class="card"><div class="k">WebSocket open (via mixnet)</div><div class="big">{_e(out.get("openMs"))} ms</div></div>
+<div class="card"><div class="k">Subscribed</div><div class="big">{_e(out.get("subscribedMs"))} ms</div></div>
+<div class="card"><div class="k">First block pushed</div><div class="big">{_e(out.get("firstHeadMs"))} ms</div></div>
+</div>
+<div class="card"><table><tr><th>Block</th><th>Hash</th><th>Block timestamp</th><th>arrived after (ms)</th></tr>{rows}</table>
+<p class="dim">Endpoint {_e(out.get("url"))} · transport {_e(out.get("transport"))} · via {_e(out.get("via"))} · total {_e(out.get("totalMs"))} ms. Reload for fresh blocks (cached 10 s).</p></div>
+<p><a class="btn" href="{BASE}/heads">↻ Subscribe again</a><a class="btn ghost" href="{BASE}/run">Run the full demo</a><a class="btn ghost" href="{BASE}/heads.json">JSON</a><a class="btn ghost" href="{BASE}/">Back</a></p>
+""")
 
 
 VIDEO = Path.home() / "tools-api" / "mixrpc-pitch.webm"

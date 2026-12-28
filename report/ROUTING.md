@@ -1,19 +1,19 @@
 # mixrpc — routing measurement report
 
-Generated 2026-12-28T18:41:49.204Z from `report/samples.jsonl` by `bin/route_report.mjs`.
+Generated 2026-12-28T21:20:28.452Z from `report/samples.jsonl` by `bin/route_report.mjs`.
 Every number below is measured, not estimated. Reproduce: `node bin/route_probe.mjs >> report/samples.jsonl` (one line = one fresh mixnet session), then `node bin/route_report.mjs`.
 
 ## Headline
 
 | | |
 |---|---|
-| Independent mixnet sessions | **14** ok / 14 attempted |
-| Requests sent through the mixnet | **210** ok / 210 (100.0%) |
-| Flow types covered | **5** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS) |
-| Distinct exit IPs observed | **14** in **12** countries |
+| Independent mixnet sessions | **26** ok / 28 attempted |
+| Requests sent through the mixnet | **396** ok / 398 (99.5%) |
+| Flow types covered | **6** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS, WebSocket subscription) |
+| Distinct exit IPs observed | **24** in **17** countries |
 | Sessions where exit IP == real IP | **0** |
 | Direct (clearnet) connects by app traffic after tunnel armed | **0** — leaks: **0** |
-| Tunnel setup time | median 7232 ms, p90 9250 ms |
+| Tunnel setup time | median 7140 ms, p90 9250 ms |
 
 Real origin: 104.129.181.135 (Canada). The BSC RPC node and every other destination only ever saw the exit IPs below.
 
@@ -24,6 +24,7 @@ Every outbound connection the service makes, where it goes, and why. Live copy: 
 | Flow | Destination | Route | When | Why / exception |
 |---|---|---|---|---|
 | BSC JSON-RPC (`POST /rpc`, all methods) | BSC RPC node | **mixnet** | every request | the product; there is no clearnet fallback — if the tunnel is down the request fails (fail-closed) |
+| BSC live block stream (`GET /heads`, `/heads/stream`) | BSC WebSocket node (`wss://bsc-rpc.publicnode.com`) | **mixnet** | on demand | wss upgrade + `eth_subscribe` + every pushed frame ride the tunnel (`MixWebSocket`); no clearnet fallback |
 | Exit-IP / geo echo | ipwho.is and fallbacks | **mixnet** | at tunnel start | shows what address destinations see |
 | DNS for all of the above | resolver at the exit | **mixnet** | per new host | local resolver never sees the chain endpoint name |
 | Nym topology / API | `validator.nymtech.net` | clearnet — *exception* | startup + periodic refresh | the Nym client has to learn the mix node list before it can build routes; carries no app data |
@@ -40,11 +41,14 @@ Latency in ms. *direct* = same request over clearnet from the same machine, meas
 
 | Flow | n | success | direct median | mix cold median | mix warm median | mix warm p90 |
 |---|---|---|---|---|---|---|
-| BSC `eth_blockNumber` (HTTPS POST) | 42 | 100.0% | 347 | 7554 | 733 | 1107 |
-| BSC `eth_call` CAKE.totalSupply (HTTPS POST) | 42 | 100.0% | 73 | 826 | 759 | 1306 |
-| BSC `eth_getBalance` (HTTPS POST) | 42 | 100.0% | 71 | 738 | 685 | 1043 |
-| HTTPS GET (exit-IP echo) | 42 | 100.0% | 82 | 6730 | 861 | 2107 |
-| DNS resolution inside the mixnet | 42 | 100.0% | - | - | 3233 | 5089 |
+| BSC `eth_blockNumber` (HTTPS POST) | 78 | 100.0% | 367 | 6202 | 733 | 939 |
+| BSC `eth_call` CAKE.totalSupply (HTTPS POST) | 78 | 100.0% | 77 | 713 | 752 | 1050 |
+| BSC `eth_getBalance` (HTTPS POST) | 78 | 100.0% | 73 | 662 | 680 | 1043 |
+| HTTPS GET (exit-IP echo) | 78 | 100.0% | 81 | 6124 | 845 | 1333 |
+| DNS resolution inside the mixnet | 78 | 97.4% | - | - | 2668 | 4530 |
+| BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block | 8 | 100.0% | 586 | 5519 | - | - |
+
+WebSocket: a long-lived `wss://` subscription to BSC `newHeads` opened through the mixnet in 8 sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): 4644 ms vs 233 ms direct. Once open, 40 block headers were pushed with a median gap of 439 ms between consecutive headers — i.e. the stream keeps pace with BSC block production.
 
 DNS: names are resolved inside the tunnel (`mixDNS`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
 
@@ -53,18 +57,23 @@ DNS: names are resolved inside the tunnel (`mixDNS`), so the local resolver neve
 Each session builds a new client identity and the network assigns an exit gateway; we do not pin one.
 
 ```
-France           ████████████████████ 2
-Finland          ████████████████████ 2
-Belgium          ██████████ 1
-Singapore        ██████████ 1
-Taiwan           ██████████ 1
-Hungary          ██████████ 1
-Germany          ██████████ 1
-Czechia          ██████████ 1
-Netherlands      ██████████ 1
-United Kingdom   ██████████ 1
-India            ██████████ 1
-Canada           ██████████ 1
+Netherlands      ████████████████████ 3
+France           █████████████ 2
+Singapore        █████████████ 2
+Hungary          █████████████ 2
+Germany          █████████████ 2
+Finland          █████████████ 2
+Czechia          █████████████ 2
+United Kingdom   █████████████ 2
+Belgium          ███████ 1
+Taiwan           ███████ 1
+India            ███████ 1
+Canada           ███████ 1
+Indonesia        ███████ 1
+Brazil           ███████ 1
+Italy            ███████ 1
+Iceland          ███████ 1
+South Korea      ███████ 1
 ```
 
 | # | time (UTC) | exit IP | exit country | setup ms | reqs ok | leaks |
@@ -83,14 +92,38 @@ Canada           ██████████ 1
 | 12 | 12:14:03 | 38.180.139.110 | United Kingdom | 7232 | 15/15 | 0 |
 | 13 | 12:14:45 | 156.67.111.44 | India | 7928 | 15/15 | 0 |
 | 14 | 12:15:38 | 138.226.252.55 | Canada | 8109 | 15/15 | 0 |
+| 15 | 21:00:12 | 172.232.238.161 | Indonesia | 7862 | 15/15 | 0 |
+| 16 | 21:00:57 | 157.254.54.45 | Brazil | 9251 | 13/15 | 0 |
+| 17 | 21:04:00 | 57.129.184.50 | United Kingdom | 6476 | 15/15 | 0 |
+| 18 | 21:04:30 | 91.226.227.36 | Netherlands | 7575 | 15/15 | 0 |
+| 19 | 21:06:47 | — | session failed: no exit | | | |
+| 20 | 21:08:40 | 37.221.208.97 | Hungary | 6313 | 16/16 | 0 |
+| 21 | 21:10:23 | 185.246.188.207 | Netherlands | 6985 | 16/16 | 0 |
+| 22 | 21:11:25 | 38.247.64.27 | Singapore | 6733 | 16/16 | 0 |
+| 23 | 21:12:37 | 152.53.135.191 | Germany | 7227 | 16/16 | 0 |
+| 24 | 21:13:39 | 91.201.67.36 | Italy | 7140 | 16/16 | 0 |
+| 25 | 21:14:44 | 82.221.101.117 | Iceland | 6813 | 16/16 | 0 |
+| 26 | 21:15:50 | — | session failed: no exit | | | |
+| 27 | 21:17:57 | 38.45.82.85 | Czechia | 6336 | 16/16 | 0 |
+| 28 | 21:19:00 | 85.155.176.78 | South Korea | 7444 | 16/16 | 0 |
 
 ## Bypass detection
 
 `src/guard.mjs` hooks `net.Socket.prototype.connect` in the Node process. Mixnet traffic travels inside the Nym client's own transport and never opens a direct socket to the destination, so **any** direct connect to a non-Nym host after the tunnel is armed is a clearnet leak. Across all sessions above: 0 app-level direct connects, 0 leaks. The guard is not decorative: `GET /leaktest` makes one deliberate plain `fetch()` on demand and the guard reports it (`detected:true`, `example.com:443`).
 
+## Tunnel lifetime (long-running service)
+
+A mixnet tunnel can go silently dead (exit stops answering while the client still reports `connected`). The service detects this with its own heartbeat (20 s period, 2 misses → restart with a fresh tunnel; detection ≤ ~40 s) and logs every such restart. Since 2026-12-28T19:11Z: **2** heartbeat-detected tunnel deaths; tunnel age at death: min 450 s, median 1385 s, max 1385 s. During a restart requests fail closed (HTTP 5xx) — they are never sent over clearnet.
+
+| detected (UTC) | tunnel age | reason |
+|---|---|---|
+| 2026-12-28T19:11:42 | 1385 s | 2 consecutive heartbeat failures: The operation was aborted due to tim |
+| 2026-12-28T19:19:22 | 450 s | 2 consecutive heartbeat failures: The operation was aborted due to tim |
+
 ## Honest limits
 
+- Not every session comes up: failed sessions and failed requests are kept in the tables above, not filtered out.
 - Exit choice is the network's, per session; a long-lived service keeps one exit until it reconnects.
 - Cold requests cost seconds (handshake through 3 mix hops + cover traffic). Fine for wallet/agent reads, not for HFT.
 - Country comes from public geo-IP lookups made *through* the tunnel; geo databases can be wrong about datacenter IPs.
-- Sample size is 14 sessions from one origin host; it shows the system works and how it behaves, not network-wide statistics.
+- Sample size is 26 sessions from one origin host; it shows the system works and how it behaves, not network-wide statistics.

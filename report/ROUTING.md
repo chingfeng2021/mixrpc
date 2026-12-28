@@ -1,6 +1,6 @@
 # mixrpc — routing measurement report
 
-Generated 2026-12-28T12:17:04.946Z from `report/samples.jsonl` by `bin/route_report.mjs`.
+Generated 2026-12-28T14:20:14.164Z from `report/samples.jsonl` by `bin/route_report.mjs`.
 Every number below is measured, not estimated. Reproduce: `node bin/route_probe.mjs >> report/samples.jsonl` (one line = one fresh mixnet session), then `node bin/route_report.mjs`.
 
 ## Headline
@@ -16,6 +16,23 @@ Every number below is measured, not estimated. Reproduce: `node bin/route_probe.
 | Tunnel setup time | median 7232 ms, p90 9250 ms |
 
 Real origin: 104.129.181.135 (Canada). The BSC RPC node and every other destination only ever saw the exit IPs below.
+
+## Outbound flow inventory (mixnet vs clearnet)
+
+Every outbound connection the service makes, where it goes, and why. Live copy: `GET /status` → `guard.clearnetHosts` (every host the process ever opened a direct socket to) and `guard.clearnetAfterArm` (must stay empty).
+
+| Flow | Destination | Route | When | Why / exception |
+|---|---|---|---|---|
+| BSC JSON-RPC (`POST /rpc`, all methods) | BSC RPC node | **mixnet** | every request | the product; there is no clearnet fallback — if the tunnel is down the request fails (fail-closed) |
+| Exit-IP / geo echo | ipwho.is and fallbacks | **mixnet** | at tunnel start | shows what address destinations see |
+| DNS for all of the above | resolver at the exit | **mixnet** | per new host | local resolver never sees the chain endpoint name |
+| Nym topology / API | `validator.nymtech.net` | clearnet — *exception* | startup + periodic refresh | the Nym client has to learn the mix node list before it can build routes; carries no app data |
+| Entry gateway WebSocket | the assigned Nym entry gateway (e.g. `node-07.privacymeow.fyi`) | clearnet — *exception* | whole session | this **is** the mixnet's first hop: Sphinx-encrypted packets + cover traffic; the gateway sees our IP but not destination or content |
+| Real-IP baseline | ipwho.is | clearnet — *exception* | once, **before** the tunnel is armed | gives the "direct" side of the source-IP comparison; no wallet/RPC data |
+| Leak self-test (`GET /leaktest`) | example.com | clearnet — *deliberate* | only on demand | proves the guard catches a bypass; tagged as test, not counted as app leak |
+| Direct latency baseline (probe only, `bin/route_probe.mjs`) | BSC RPC node, IP echo | clearnet — *measurement* | probe runs only, before tunnel | gives the "direct" latency column below; the service itself never does this |
+
+Source-IP comparison via the echo service: direct = 104.129.181.135 (Canada); through the mixnet = the exit IPs listed below; the two were equal in 0 sessions.
 
 ## Flow coverage and latency
 

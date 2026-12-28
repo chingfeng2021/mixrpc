@@ -1,0 +1,82 @@
+{
+  "generated": "2026-12-28T12:17:04.946Z",
+  "window": [
+    "2026-12-28T12:05:19.172Z",
+    "2026-12-28T12:15:38.453Z"
+  ],
+  "sessions": 14,
+  "sessionsOk": 14,
+  "requests": 210,
+  "requestsOk": 210,
+  "distinctExitIps": 14,
+  "distinctExitCountries": 12,
+  "countries": {
+    "Belgium": 1,
+    "France": 2,
+    "Singapore": 1,
+    "Taiwan": 1,
+    "Hungary": 1,
+    "Germany": 1,
+    "Finland": 2,
+    "Czechia": 1,
+    "Netherlands": 1,
+    "United Kingdom": 1,
+    "India": 1,
+    "Canada": 1
+  },
+  "exitEqualsDirect": 0,
+  "guardLeaks": 0,
+  "guardAppConnects": 0,
+  "setupMs": {
+    "median": 7232,
+    "p90": 9250,
+    "max": 9717
+  },
+  "flows": [
+    {
+      "flow": "rpc_blockNumber",
+      "n": 42,
+      "ok": 42,
+      "directMed": 347,
+      "coldMed": 7554,
+      "warmMed": 733,
+      "warmP90": 1107
+    },
+    {
+      "flow": "rpc_eth_call",
+      "n": 42,
+      "ok": 42,
+      "directMed": 73,
+      "coldMed": 826,
+      "warmMed": 759,
+      "warmP90": 1306
+    },
+    {
+      "flow": "rpc_getBalance",
+      "n": 42,
+      "ok": 42,
+      "directMed": 71,
+      "coldMed": 738,
+      "warmMed": 685,
+      "warmP90": 1043
+    },
+    {
+      "flow": "https_get",
+      "n": 42,
+      "ok": 42,
+      "directMed": 82,
+      "coldMed": 6730,
+      "warmMed": 861,
+      "warmP90": 2107
+    },
+    {
+      "flow": "dns",
+      "n": 42,
+      "ok": 42,
+      "directMed": null,
+      "coldMed": null,
+      "warmMed": 3233,
+      "warmP90": 5089
+    }
+  ]
+}

@@ -20,6 +20,11 @@ export function allowHost(h) { if (h) allowHosts.add(String(h)); }
 // direct baseline-IP probe + the gateway handshake) are setup, not app leaks.
 export function armGuard() { armedTs = Date.now(); }
 
+// Every host the Nym client dialled while the tunnel was being built (topology
+// API + the assigned entry gateway) is Nym infrastructure: the mixnet's own
+// first hop. Reconnecting to it later is not an app leak.
+export function allowSince(ts) { for (const c of connects) if (c.ts >= ts) allowHosts.add(c.host); }
+
 function isAllowed(host) {
   if (!host) return true;               // unix sockets etc.
   if (allowHosts.has(host)) return true;
@@ -46,11 +51,16 @@ export function guard() {
   const appConnects = connects.filter((c) => armedTs === null || c.ts >= armedTs);
   const violations = appConnects.filter((c) => !isAllowed(c.host) && !c.test);
   const hosts = [...new Set(connects.map((c) => c.host))];
+  const uniq = (a) => [...new Set(a.map((c) => c.host))];
   return {
     connects: connects.slice(),
     appConnects,
     violations,
     hosts,
+    // after-arm connects, split by what they are
+    leakHosts: uniq(violations),                                             // must stay empty
+    infraAfterArm: uniq(appConnects.filter((c) => isAllowed(c.host))),       // Nym topology refresh / gateway reconnect
+    selfTestAfterArm: uniq(appConnects.filter((c) => c.test)),               // deliberate /leaktest
     armed: armedTs !== null,
     clean: violations.length === 0,
     selfTests,

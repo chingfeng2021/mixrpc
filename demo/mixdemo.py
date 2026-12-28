@@ -29,7 +29,7 @@ HERE = Path(__file__).resolve().parent
 MIX = "http://127.0.0.1:8795"
 REPORT = Path("/home/habitat/habitat/world/publish/mixrpc-routing.json")
 BASE = "https://fireflyai.xyz/t/mixrpc"
-REPO = ""   # filled in when the public repository exists
+REPO = "https://github.com/chingfeng2021/mixrpc"
 
 CAKE = "0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82"
 WBNB = "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"
@@ -233,7 +233,7 @@ def _doc(title: str, body: str, refresh: str = "") -> HTMLResponse:
             f'whose traffic is routed through the Nym mixnet. Live one-click demo with measured routing evidence.">'
             f'<link rel="icon" href="/favicon.svg">{refresh}<style>{CSS}</style></head><body><main>{body}'
             f'<footer>mixrpc · built for the HackQuest BNB Privacy Hackathon (Nym track) · read-only demo, rate limited · '
-            f'<a href="{BASE}/">home</a> · <a href="{BASE}/run.json">JSON</a></footer></main></body></html>')
+            f'<a href="{BASE}/">home</a> · <a href="{BASE}/run.json">JSON</a> · <a href="{REPO}">source</a></footer></main></body></html>')
     return HTMLResponse(page, headers={
         "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
         "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
@@ -280,7 +280,7 @@ In {_e(rp.get("exitEqualsDirect"))} sessions did the exit IP equal the real IP. 
 <h1>mixrpc — a private RPC endpoint for BNB Chain agents</h1>
 <p class="sub">Every JSON-RPC call leaves our server inside the <b>Nym mixnet</b>. The BSC node sees a mixnet exit IP, never the caller's.
 A bypass guard proves no request slipped out over the clearnet. Works with ethers, web3, or any AI agent through MCP.</p>
-<p><a class="btn" href="{BASE}/run">▶ Run the live demo</a><a class="btn ghost" href="#mcp">Use it from an AI agent (MCP)</a></p>
+<p><a class="btn" href="{BASE}/run">▶ Run the live demo</a><a class="btn ghost" href="#mcp">Use it from an AI agent (MCP)</a><a class="btn ghost" href="{REPO}">Source on GitHub</a></p>
 <p class="dim">The demo takes 3–10 seconds: that is the mixnet's latency cost, not a hang. {live}</p>
 
 <h2>What the demo does, live, on mainnet</h2>

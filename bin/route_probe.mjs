@@ -1,7 +1,7 @@
 // route_probe.mjs — one fresh tunnel, measured. Prints one JSON line.
 // Each process = one independent mixnet session (new client, new route/exit pick).
 import { installGuard, armGuard, guard } from '../src/guard.mjs';
-import { startTunnel, mfetch, mdns, stopTunnel } from '../src/tunnel.mjs';
+import { startTunnel, mfetch, mdns, mheads, stopTunnel } from '../src/tunnel.mjs';
 const BSC = process.env.BSC_RPC || 'https://bsc-dataseed.bnbchain.org';
 const CAKE = '0x0E09FaBB73Bd3Ade0a17ECC321fD13a19e81cE82';
 const rpc = (m, p = []) => JSON.stringify({ jsonrpc: '2.0', id: 1, method: m, params: p });
@@ -22,6 +22,8 @@ async function timed(fn) {
 const out = { ts: new Date().toISOString(), direct: {}, mix: {} };
 installGuard();
 for (const fl of FLOWS) out.direct[fl.name] = await timed(() => fl.run(fetch));
+const wssSlim = (r) => ({ ok: r.ok, openMs: r.openMs, firstHeadMs: r.firstHeadMs, heads: r.heads.length, totalMs: r.totalMs, firstBlock: r.heads[0]?.number, err: r.error });
+try { out.direct.wss_newHeads = wssSlim(await mheads({ n: 5, windowMs: 20000, WS: WebSocket })); } catch (e) { out.direct.wss_newHeads = { ok: false, err: String(e.message || e).slice(0, 120) }; }
 try {
   const info = await startTunnel();
   armGuard();
@@ -31,6 +33,7 @@ try {
   const REPS = Number(process.env.REPS || 3);
   for (const fl of FLOWS) { out.mix[fl.name] = []; for (let i = 0; i < REPS; i++) out.mix[fl.name].push(await timed(() => fl.run(mfetch))); }
   out.mix.dns = []; for (const h of ['bsc-dataseed.bnbchain.org', 'bscscan.com', 'pancakeswap.finance']) out.mix.dns.push({ host: h, ...(await timed(() => mdns(h))) });
+  try { out.mix.wss_newHeads = [wssSlim(await mheads({ n: 5, windowMs: 30000 }))]; } catch (e) { out.mix.wss_newHeads = [{ ok: false, err: String(e.message || e).slice(0, 120) }]; }
   const g = guard(); out.guard = { appConnects: g.appConnects.length, leaks: g.violations.length, clean: g.clean };
 } catch (e) { out.fatal = String(e && e.message || e).slice(0, 200); }
 out.rssMB = process.memoryUsage().rss / 1e6 | 0;

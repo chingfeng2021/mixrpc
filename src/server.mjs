@@ -6,6 +6,7 @@
 //   GET  /status  fixed-shape telemetry for the demo page (v:1).
 //   GET  /healthz liveness.
 import http from 'node:http';
+import fs from 'node:fs';
 import { startTunnel, mfetch, status, stopTunnel, tunnelState } from './tunnel.mjs';
 import { installGuard, armGuard, guard, leakSelfTest } from './guard.mjs';
 
@@ -34,7 +35,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && req.url.startsWith('/status')) {
       const s = await status();
       const g = guard();
-      return sendJson(res, 200, { ...s, guard: { connects: g.connects.length, leaks: g.violations.length, clean: g.clean, selfTests: g.selfTests, clearnetHosts: g.hosts, clearnetAfterArm: [...new Set(g.appConnects.map((c) => c.host))] } });
+      return sendJson(res, 200, { ...s, guard: { connects: g.connects.length, leaks: g.violations.length, clean: g.clean, selfTests: g.selfTests, clearnetHosts: g.hosts, clearnetAfterArm: g.leakHosts, nymInfraAfterArm: g.infraAfterArm, selfTestAfterArm: g.selfTestAfterArm }, heartbeat: { everySec: HB_EVERY / 1000, lastOkAgoSec: lastOkAt ? Math.round((Date.now() - lastOkAt) / 1000) : null, sent: hbSent, failed: hbFailed } });
     }
     if (req.method === 'GET' && req.url === '/leaktest') {
       // on-demand proof that bypass detection works: one deliberate clearnet
@@ -56,7 +57,7 @@ const server = http.createServer(async (req, res) => {
           signal: AbortSignal.timeout(45000),
         });
         text = await r.text();
-        rpcFails = 0; firstFailAt = 0;
+        rpcFails = 0; firstFailAt = 0; lastOkAt = Date.now(); hbFails = 0;
       } catch (e) {
         // never fall back to clearnet. Fail closed; if the tunnel looks dead, restart.
         // A burst of parallel failures is not proof of a dead tunnel: require
@@ -83,8 +84,36 @@ const MAX_INFLIGHT = Number(process.env.MIXRPC_MAX_INFLIGHT || 2);
 let inflight = 0; const waiters = [];
 function acquire() { if (inflight < MAX_INFLIGHT) { inflight++; return Promise.resolve(); } return new Promise((r) => waiters.push(r)); }
 function release() { const w = waiters.shift(); if (w) w(); else inflight--; }
-function die(why) { process.stderr.write(`[mixrpc] watchdog: ${why} -> exiting for restart\n`); setTimeout(() => process.exit(1), 200); }
+// restart reasons are kept on disk so tunnel lifetimes can be reported honestly
+function logExit(why) { try { fs.appendFileSync(process.env.MIXRPC_EXIT_LOG || 'exits.log', `${new Date().toISOString()} up=${Math.round(process.uptime())}s ${why}\n`); } catch {} }
+function die(why) { logExit(why); process.stderr.write(`[mixrpc] watchdog: ${why} -> exiting for restart\n`); setTimeout(() => process.exit(1), 200); }
+// Heartbeat: tunnels have been seen to go silently dead (after 17 min and after
+// 3.8 h on 2026-12-29) while still reporting state "connected". So when no real
+// request has succeeded recently, send our own eth_blockNumber through the
+// mixnet; two misses in a row -> restart, before a user ever hits the dead tunnel.
+const HB_EVERY = 20000, HB_TIMEOUT = 12000;
+let lastOkAt = 0, hbFails = 0, hbSent = 0, hbFailed = 0, hbBusy = false;
+async function heartbeat() {
+  // ticked every HB_EVERY/2; the slack keeps the real period at HB_EVERY, not 2x
+  if (hbBusy || Date.now() - lastOkAt < HB_EVERY - 2000 || inflight >= MAX_INFLIGHT) return;
+  hbBusy = true; hbSent++; inflight++;
+  try {
+    // hard timer as well: a dead tunnel may never settle the fetch promise
+    let timer;
+    await Promise.race([
+      mfetch(BSC_RPC, { method: 'POST', headers: { 'content-type': 'application/json' },
+        body: '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}', signal: AbortSignal.timeout(HB_TIMEOUT) }).then((r) => r.text()),
+      new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('heartbeat timeout')), HB_TIMEOUT + 1000); }),
+    ]).finally(() => clearTimeout(timer));
+    lastOkAt = Date.now(); hbFails = 0;
+  } catch (e) {
+    hbFailed++;
+    if (++hbFails >= 2) die('2 consecutive heartbeat failures: ' + String(e && e.message || e).slice(0, 80));
+  } finally { hbBusy = false; release(); }
+}
 function startWatchdog() {
+  lastOkAt = Date.now();
+  setInterval(() => { heartbeat().catch(() => {}); }, HB_EVERY / 2).unref();
   setInterval(async () => {
     const st = await tunnelState();
     if (st === 'failed' || st === 'shutdown') die('tunnel state ' + st);
@@ -110,4 +139,4 @@ async function shutdown() {
 process.on('SIGINT', shutdown);
 process.on('SIGTERM', shutdown);
 
-main().catch((e) => { process.stderr.write('[mixrpc] fatal ' + (e && e.stack || e) + '\n'); process.exit(1); });
+main().catch((e) => { logExit('startup failed: ' + String(e && e.message || e).slice(0, 120)); process.stderr.write('[mixrpc] fatal ' + (e && e.stack || e) + '\n'); process.exit(1); });

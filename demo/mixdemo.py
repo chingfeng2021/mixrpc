@@ -332,6 +332,16 @@ async def run_json(request: Request):
     return JSONResponse(out, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "no-store"})
 
 
+def _host_role(h: str) -> str:
+    if h.endswith("nymtech.net"):
+        return "Nym network API: the client must fetch the mix-node list to build routes. Carries no app data."
+    if h in ("ipwho.is", "api.ipify.org", "ifconfig.me", "icanhazip.com"):
+        return "Real-IP baseline, read once before the tunnel is armed (the 'direct' side of the IP comparison)."
+    if h == "example.com":
+        return "Deliberate leak self-test (step 4)."
+    return "Nym entry gateway: the mixnet's first hop. Sees Sphinx-encrypted packets, not destination or content."
+
+
 @router.get("/t/mixrpc/run")
 async def run_html(request: Request):
     if not _allow(request, "run", RUN_DAILY):
@@ -347,6 +357,9 @@ async def run_html(request: Request):
         f'{"<br><code class=dim>" + _e(s["raw"][:42] + ("…" if len(s["raw"]) > 42 else "")) + "</code>" if s.get("raw") else ""}</td>'
         f'<td class="n">{_e(s["ms"])} ms</td><td class="{"ok" if s["ok"] else "bad"}">{"✓" if s["ok"] else "✗"}</td></tr>'
         for s in d["steps"])
+    armed = set(g.get("clearnetAfterArm") or [])
+    hosts = "".join(f'<tr><td><code>{_e(h)}</code></td><td>{_e(_host_role(h))}</td><td>{"yes" if h in armed else "no"}</td></tr>'
+                    for h in (g.get("clearnetHosts") or [])) or '<tr><td colspan="3" class="dim">none reported</td></tr>'
     same = d["origin"]["ip"] and d["origin"]["ip"] == d["mixExit"]["ip"]
     down = "" if d["tunnelUp"] else ('<div class="card"><b class="bad">The mixnet tunnel is restarting right now.</b> '
                                      'mixrpc fails closed instead of falling back to a direct connection. Reload in about 15 seconds.</div>')
@@ -373,6 +386,10 @@ async def run_html(request: Request):
 <div class="card"><div class="k">Outbound connects inspected</div><div class="big">{_e(g.get("connects"))}</div></div>
 <div class="card"><div class="k">Verdict</div><div class="big {"ok" if g.get("clean") else "bad"}">{"clean" if g.get("clean") else "—"}</div></div>
 </div>
+
+<div class="card"><table><tr><th>Every host this process ever opened a direct socket to</th><th>Why</th><th>After tunnel armed?</th></tr>{hosts}</table>
+<p class="dim">BSC RPC nodes never appear here: chain traffic and its DNS only travel inside the mixnet.
+Full flow inventory: <a href="{REPO}/blob/main/report/ROUTING.md">ROUTING.md</a>.</p></div>
 
 <h2>④ Leak test — does the guard actually catch a bypass?</h2>
 <div class="card"><p>Attempted: <code>{_e(lt.get("attempted"))}</code></p>

@@ -3,11 +3,13 @@
 // rate-limited demo route in Caddy).
 //
 //   POST /rpc     standard BSC JSON-RPC, forwarded over the Nym mixnet, raw JSON back.
+//   GET  /heads   next N BSC block headers via a WebSocket subscription over the mixnet
+//                 (?n=1..10 JSON; /heads/stream = Server-Sent Events, up to 60 s).
 //   GET  /status  fixed-shape telemetry for the demo page (v:1).
 //   GET  /healthz liveness.
 import http from 'node:http';
 import fs from 'node:fs';
-import { startTunnel, mfetch, status, stopTunnel, tunnelState } from './tunnel.mjs';
+import { startTunnel, mfetch, mheads, status, stopTunnel, tunnelState } from './tunnel.mjs';
 import { installGuard, armGuard, guard, leakSelfTest } from './guard.mjs';
 
 const PORT = 8795;
@@ -43,6 +45,25 @@ const server = http.createServer(async (req, res) => {
       const t = await leakSelfTest();
       const g = guard();
       return sendJson(res, 200, { v: 1, ...t, appLeaks: g.violations.length, clean: g.clean });
+    }
+    if (req.method === 'GET' && req.url.startsWith('/heads')) {
+      // WebSocket flow: wss upgrade + eth_subscribe(newHeads) ride the mixnet.
+      const u = new URL(req.url, 'http://x');
+      if (wsActive >= MAX_WS) return sendJson(res, 429, { error: 'too many live subscriptions, retry shortly' });
+      wsActive++;
+      try {
+        if (u.pathname === '/heads/stream') {
+          res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', 'x-accel-buffering': 'no' });
+          const ac = new AbortController(); req.on('close', () => ac.abort());
+          const r = await mheads({ n: 120, windowMs: 60000, signal: ac.signal, onHead: (h) => { lastOkAt = Date.now(); hbFails = 0; res.write(`data: ${JSON.stringify(h)}\n\n`); } });
+          res.write(`event: end\ndata: ${JSON.stringify({ end: r.end, heads: r.heads.length, openMs: r.openMs, firstHeadMs: r.firstHeadMs, error: r.error })}\n\n`);
+          return res.end();
+        }
+        const n = Math.max(1, Math.min(10, Number(u.searchParams.get('n')) || 3));
+        const r = await mheads({ n, windowMs: 30000 });
+        if (r.ok) { lastOkAt = Date.now(); hbFails = 0; }
+        return sendJson(res, r.ok ? 200 : 502, { v: 1, via: 'nym-mixnet', transport: 'wss', ...r });
+      } finally { wsActive--; }
     }
     if (req.method === 'POST' && req.url === '/rpc') {
       const raw = await readBody(req);
@@ -82,6 +103,8 @@ let rpcFails = 0, firstFailAt = 0;
 // on 2026-12-28), so at most MAX_INFLIGHT requests ride it; the rest queue.
 const MAX_INFLIGHT = Number(process.env.MIXRPC_MAX_INFLIGHT || 2);
 let inflight = 0; const waiters = [];
+// live WebSocket subscriptions are long-lived streams; cap them separately
+const MAX_WS = Number(process.env.MIXRPC_MAX_WS || 2); let wsActive = 0;
 function acquire() { if (inflight < MAX_INFLIGHT) { inflight++; return Promise.resolve(); } return new Promise((r) => waiters.push(r)); }
 function release() { const w = waiters.shift(); if (w) w(); else inflight--; }
 // restart reasons are kept on disk so tunnel lifetimes can be reported honestly

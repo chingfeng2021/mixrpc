@@ -3,6 +3,7 @@
 // Every mfetch() call is routed through the Nym mixnet and recorded as a flow.
 import { setupMixTunnel, mixFetch, disconnectMixTunnel, getTunnelState } from '@nymproject/mix-fetch';
 import { mixDNS } from '@nymproject/mix-dns';
+import { MixWebSocket } from '@nymproject/mix-websocket';
 import { allowSince } from './guard.mjs';
 
 const flows = [];              // {ts, host, status, ms}
@@ -106,4 +107,46 @@ export const info = {
 export async function stopTunnel() {
   if (!started) return;
   try { await disconnectMixTunnel(); } finally { started = false; }
+}
+
+// WebSocket flow: subscribe to BSC newHeads over the mixnet (wss upgrade and all
+// frames ride the same tunnel). Calls onHead({number,hash,timestamp,ms}) per
+// block until `n` heads arrived or `windowMs` elapsed, then closes.
+export const BSC_WSS = process.env.BSC_WSS || 'wss://bsc-rpc.publicnode.com';
+export async function mheads({ n = 3, windowMs = 30000, onHead, signal, WS = MixWebSocket, url = BSC_WSS } = {}) {
+  if (WS === MixWebSocket && !started) throw new Error('tunnel not started');
+  const t = performance.now(); const now = () => Math.round(performance.now() - t);
+  const out = { url, openMs: null, subscribedMs: null, firstHeadMs: null, heads: [] };
+  const ws = new WS(url);
+  let done; const finished = new Promise((r) => { done = r; });
+  const timer = setTimeout(() => done('window'), windowMs);
+  if (signal) signal.addEventListener('abort', () => done('aborted'), { once: true });
+  ws.addEventListener('message', (e) => {
+    let j; try { j = JSON.parse(typeof e.data === 'string' ? e.data : Buffer.from(e.data).toString()); } catch { return; }
+    if (j.id === 1) { if (j.error) { out.error = String(j.error.message || 'subscribe failed').slice(0, 120); return done('error'); } out.subscribedMs = now(); return; }
+    const h = j.params && j.params.result; if (!h || !h.number) return;
+    const head = { number: parseInt(h.number, 16), hash: h.hash, timestamp: parseInt(h.timestamp, 16), ms: now() };
+    if (out.firstHeadMs === null) out.firstHeadMs = head.ms;
+    out.heads.push(head); if (onHead) { try { onHead(head); } catch {} }
+    if (out.heads.length >= n) done('count');
+  });
+  ws.addEventListener('error', (e) => { out.error = String(e && (e.message || e.type) || 'ws error').slice(0, 120); done('error'); });
+  ws.addEventListener('close', () => done('closed'));
+  try {
+    await Promise.race([
+      WS === MixWebSocket ? ws.opened() : new Promise((r) => ws.addEventListener('open', r, { once: true })),
+      finished,
+    ]);
+    if (ws.readyState === 1) {
+      out.openMs = now();
+      await ws.send('{"jsonrpc":"2.0","id":1,"method":"eth_subscribe","params":["newHeads"]}');
+      out.end = await finished;
+    } else out.end = await Promise.race([finished, Promise.resolve('not-open')]);
+  } finally {
+    clearTimeout(timer);
+    try { await Promise.race([ws.close(), new Promise((r) => setTimeout(r, 3000))]); } catch {}
+  }
+  out.totalMs = now(); out.ok = out.heads.length > 0;
+  if (WS === MixWebSocket) flows.push({ ts: Date.now(), host: new URL(url).host + ' (wss)', status: out.ok ? 101 : 0, ms: out.firstHeadMs ?? out.totalMs });
+  return out;
 }

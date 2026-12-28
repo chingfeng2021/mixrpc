@@ -59,6 +59,23 @@ Every number below is measured, not estimated. Reproduce: \`node bin/route_probe
 
 Real origin: ${directIps.join(', ')} (${good[0]?.directCountry}). The BSC RPC node and every other destination only ever saw the exit IPs below.
 
+## Outbound flow inventory (mixnet vs clearnet)
+
+Every outbound connection the service makes, where it goes, and why. Live copy: \`GET /status\` → \`guard.clearnetHosts\` (every host the process ever opened a direct socket to) and \`guard.clearnetAfterArm\` (must stay empty).
+
+| Flow | Destination | Route | When | Why / exception |
+|---|---|---|---|---|
+| BSC JSON-RPC (\`POST /rpc\`, all methods) | BSC RPC node | **mixnet** | every request | the product; there is no clearnet fallback — if the tunnel is down the request fails (fail-closed) |
+| Exit-IP / geo echo | ipwho.is and fallbacks | **mixnet** | at tunnel start | shows what address destinations see |
+| DNS for all of the above | resolver at the exit | **mixnet** | per new host | local resolver never sees the chain endpoint name |
+| Nym topology / API | \`validator.nymtech.net\` | clearnet — *exception* | startup + periodic refresh | the Nym client has to learn the mix node list before it can build routes; carries no app data |
+| Entry gateway WebSocket | the assigned Nym entry gateway (e.g. \`node-07.privacymeow.fyi\`) | clearnet — *exception* | whole session | this **is** the mixnet's first hop: Sphinx-encrypted packets + cover traffic; the gateway sees our IP but not destination or content |
+| Real-IP baseline | ipwho.is | clearnet — *exception* | once, **before** the tunnel is armed | gives the "direct" side of the source-IP comparison; no wallet/RPC data |
+| Leak self-test (\`GET /leaktest\`) | example.com | clearnet — *deliberate* | only on demand | proves the guard catches a bypass; tagged as test, not counted as app leak |
+| Direct latency baseline (probe only, \`bin/route_probe.mjs\`) | BSC RPC node, IP echo | clearnet — *measurement* | probe runs only, before tunnel | gives the "direct" latency column below; the service itself never does this |
+
+Source-IP comparison via the echo service: direct = ${directIps.join(', ')} (${good[0]?.directCountry}); through the mixnet = the exit IPs listed below; the two were equal in ${exitEqDirect} sessions.
+
 ## Flow coverage and latency
 
 Latency in ms. *direct* = same request over clearnet from the same machine, measured in the same process just before the tunnel comes up. *cold* = first request of that flow in a session (includes TCP+TLS handshake through the mixnet). *warm* = subsequent requests.

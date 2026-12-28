@@ -209,6 +209,7 @@ async def run_demo() -> dict:
             "origin": {"ip": after.get("directIp") or before.get("directIp"), "country": after.get("directCountry") or before.get("directCountry")},
             "mixExit": {"ip": after.get("mixExitIp"), "country": after.get("mixExitCountry")},
             "tunnelUptimeSec": after.get("tunnelUptimeSec"),
+            "heartbeat": after.get("heartbeat"),
             "steps": steps,
             "allOk": bool(steps) and all(s["ok"] for s in steps),
             "guard": after.get("guard") or {},
@@ -403,9 +404,25 @@ async def run_html(request: Request):
         f'{"<br><code class=dim>" + _e(s["raw"][:42] + ("…" if len(s["raw"]) > 42 else "")) + "</code>" if s.get("raw") else ""}</td>'
         f'<td class="n">{_e(s["ms"])} ms</td><td class="{"ok" if s["ok"] else "bad"}">{"✓" if s["ok"] else "✗"}</td></tr>'
         for s in d["steps"])
-    armed = set(g.get("clearnetAfterArm") or [])
-    hosts = "".join(f'<tr><td><code>{_e(h)}</code></td><td>{_e(_host_role(h))}</td><td>{"yes" if h in armed else "no"}</td></tr>'
-                    for h in (g.get("clearnetHosts") or [])) or '<tr><td colspan="3" class="dim">none reported</td></tr>'
+    leak = set(g.get("clearnetAfterArm") or [])
+    infra = set(g.get("nymInfraAfterArm") or [])
+    selft = set(g.get("selfTestAfterArm") or [])
+
+    def _after(h):
+        if h in leak:
+            return '<b class="bad">LEAK</b>'
+        if h in infra:
+            return "yes — Nym first hop (topology refresh / gateway reconnect)"
+        if h in selft:
+            return "yes — deliberate self-test"
+        return "no"
+    allh = list(g.get("clearnetHosts") or [])
+    allh += [h for h in sorted(leak | infra | selft) if h not in allh]
+    hosts = "".join(f'<tr><td><code>{_e(h)}</code></td><td>{_e(_host_role(h))}</td><td>{_after(h)}</td></tr>'
+                    for h in allh) or '<tr><td colspan="3" class="dim">none reported</td></tr>'
+    hb = d.get("heartbeat") or {}
+    hbline = (f' Liveness: the service sends its own probe through the mixnet every {_e(hb.get("everySec"))} s '
+              f'({_e(hb.get("sent"))} sent, {_e(hb.get("failed"))} failed this session); a dead tunnel is replaced automatically.') if hb else ""
     same = d["origin"]["ip"] and d["origin"]["ip"] == d["mixExit"]["ip"]
     down = "" if d["tunnelUp"] else ('<div class="card"><b class="bad">The mixnet tunnel is restarting right now.</b> '
                                      'mixrpc fails closed instead of falling back to a direct connection: no chain call left this server. '
@@ -436,6 +453,7 @@ async def run_html(request: Request):
 
 <div class="card"><table><tr><th>Every host this process ever opened a direct socket to</th><th>Why</th><th>After tunnel armed?</th></tr>{hosts}</table>
 <p class="dim">BSC RPC nodes never appear here: chain traffic and its DNS only travel inside the mixnet.
+Only the "LEAK" class (<code>clearnetAfterArm</code>) counts as a bypass, and it must stay empty.{hbline}
 Full flow inventory: <a href="{REPO}/blob/main/report/ROUTING.md">ROUTING.md</a>.</p></div>
 
 <h2>④ Leak test — does the guard actually catch a bypass?</h2>

@@ -1,6 +1,6 @@
 # mixrpc — routing measurement report
 
-Generated 2026-12-28T14:20:14.164Z from `report/samples.jsonl` by `bin/route_report.mjs`.
+Generated 2026-12-28T18:41:49.204Z from `report/samples.jsonl` by `bin/route_report.mjs`.
 Every number below is measured, not estimated. Reproduce: `node bin/route_probe.mjs >> report/samples.jsonl` (one line = one fresh mixnet session), then `node bin/route_report.mjs`.
 
 ## Headline
@@ -19,7 +19,7 @@ Real origin: 104.129.181.135 (Canada). The BSC RPC node and every other destinat
 
 ## Outbound flow inventory (mixnet vs clearnet)
 
-Every outbound connection the service makes, where it goes, and why. Live copy: `GET /status` → `guard.clearnetHosts` (every host the process ever opened a direct socket to) and `guard.clearnetAfterArm` (must stay empty).
+Every outbound connection the service makes, where it goes, and why. Live copy: `GET /status` → `guard.clearnetHosts` (every host the process ever opened a direct socket to) `guard.clearnetAfterArm` (app-level direct connects after the tunnel is armed — must stay empty), `guard.nymInfraAfterArm` (Nym topology refresh / entry-gateway reconnects, the exceptions listed below) and `guard.selfTestAfterArm` (the deliberate `/leaktest` request).
 
 | Flow | Destination | Route | When | Why / exception |
 |---|---|---|---|---|

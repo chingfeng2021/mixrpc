@@ -3,6 +3,7 @@
 // Every mfetch() call is routed through the Nym mixnet and recorded as a flow.
 import { setupMixTunnel, mixFetch, disconnectMixTunnel, getTunnelState } from '@nymproject/mix-fetch';
 import { mixDNS } from '@nymproject/mix-dns';
+import { allowSince } from './guard.mjs';
 
 const flows = [];              // {ts, host, status, ms}
 const exitIps = new Set();
@@ -42,6 +43,7 @@ export async function startTunnel() {
   const t = Date.now();
   await setupMixTunnel();
   setupMs = Date.now() - t;
+  allowSince(t);   // topology API + entry gateway dialled during setup = Nym infrastructure
   started = true; startTs = Date.now();
 
   // probe the exit through the tunnel

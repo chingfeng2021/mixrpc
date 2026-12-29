@@ -6,8 +6,8 @@ const S = fs.readFileSync(dir + 'samples.jsonl', 'utf8').trim().split('\n').map(
 const good = S.filter((s) => !s.fatal && s.exitIp);
 const q = (a, p) => { if (!a.length) return null; const b = [...a].sort((x, y) => x - y); return b[Math.min(b.length - 1, Math.floor(p * b.length))]; };
 const med = (a) => q(a, 0.5);
-const FLOWS = ['rpc_blockNumber', 'rpc_eth_call', 'rpc_getBalance', 'https_get'];
-const LABEL = { rpc_blockNumber: 'BSC `eth_blockNumber` (HTTPS POST)', rpc_eth_call: 'BSC `eth_call` CAKE.totalSupply (HTTPS POST)', rpc_getBalance: 'BSC `eth_getBalance` (HTTPS POST)', https_get: 'HTTPS GET (exit-IP echo)', dns: 'DNS resolution inside the mixnet', wss_newHeads: 'BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block' };
+const FLOWS = ['rpc_blockNumber', 'rpc_eth_call', 'rpc_getBalance', 'opbnb_blockNumber', 'testnet_sendRawTx', 'greenfield_latest', 'https_get'];
+const LABEL = { rpc_blockNumber: 'BSC `eth_blockNumber` (HTTPS POST)', rpc_eth_call: 'BSC `eth_call` CAKE.totalSupply (HTTPS POST)', rpc_getBalance: 'BSC `eth_getBalance` (HTTPS POST)', opbnb_blockNumber: 'opBNB (L2, chain 204) `eth_blockNumber` (HTTPS POST)', testnet_sendRawTx: 'BSC testnet (chain 97) `eth_sendRawTransaction`, signed tx (HTTPS POST)', greenfield_latest: 'BNB Greenfield latest block (HTTPS GET, REST)', https_get: 'HTTPS GET (exit-IP echo)', dns: 'DNS resolution inside the mixnet', wss_newHeads: 'BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block' };
 
 const rows = []; let total = 0, okTotal = 0;
 const ALLF = [...FLOWS, 'dns', 'wss_newHeads'];
@@ -50,6 +50,8 @@ fs.writeFileSync(dir + 'routing.json', JSON.stringify(summary, null, 2));
 
 const w = rows.find((r) => r.flow === 'wss_newHeads');
 const wssNote = w && w.ok ? `WebSocket: a long-lived \`wss://\` subscription to BSC \`newHeads\` opened through the mixnet in ${w.n} sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): ${w.wss.openMed} ms vs ${w.wss.directOpenMed} ms direct. Once open, ${w.wss.heads} block headers were pushed with a median gap of ${w.wss.perHeadMed} ms between consecutive headers — i.e. the stream keeps pace with BSC block production.\n\n` : '';
+const nw = rows.find((r) => r.flow === 'testnet_sendRawTx');
+const newNote = nw && nw.n ? `opBNB, BSC-testnet broadcast and Greenfield were added to the probe on 2026-12-30, hence their smaller n. The broadcast flow sends a real, correctly signed legacy transaction from a fresh throwaway key that holds no tBNB: the testnet node decodes and validates it and answers \`insufficient funds\` — "success" here means that round trip completed through the mixnet (HTTP 200 + JSON-RPC reply), i.e. the write path works without the node ever seeing our IP. Funded transactions that are actually mined are shown in the live demo.\n\n` : '';
 // tunnel lifetime, from the service's own restart log (exits.log)
 let life = '';
 try {
@@ -73,7 +75,7 @@ Every number below is measured, not estimated. Reproduce: \`node bin/route_probe
 |---|---|
 | Independent mixnet sessions | **${good.length}** ok / ${S.length} attempted |
 | Requests sent through the mixnet | **${okTotal}** ok / ${total} (${pct(okTotal, total)}) |
-| Flow types covered | **${rows.length}** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS, WebSocket subscription) |
+| Flow types covered | **${rows.length}** (BSC JSON-RPC reads ×3, opBNB L2 read, BSC-testnet signed-transaction broadcast, BNB Greenfield storage-chain read, plain HTTPS GET, DNS, WebSocket subscription) |
 | Distinct exit IPs observed | **${summary.distinctExitIps}** in **${summary.distinctExitCountries}** countries |
 | Sessions where exit IP == real IP | **${exitEqDirect}** |
 | Direct (clearnet) connects by app traffic after tunnel armed | **${appConnects}** — leaks: **${leaks}** |
@@ -88,6 +90,8 @@ Every outbound connection the service makes, where it goes, and why. Live copy: 
 | Flow | Destination | Route | When | Why / exception |
 |---|---|---|---|---|
 | BSC JSON-RPC (\`POST /rpc\`, all methods) | BSC RPC node | **mixnet** | every request | the product; there is no clearnet fallback — if the tunnel is down the request fails (fail-closed) |
+| opBNB / BSC testnet / opBNB testnet JSON-RPC (\`POST /rpc?chain=opbnb|bsc-testnet|opbnb-testnet\`) | that chain's RPC node | **mixnet** | every request | same tunnel, same fail-closed rule; \`eth_sendRawTransaction\` (signed-transaction broadcast) is enabled on the testnets, refused on mainnets unless the operator sets \`MIXRPC_MAINNET_WRITES=1\` |
+| BNB Greenfield reads (\`GET /greenfield/...\`) | \`greenfield-chain.bnbchain.org\` | **mixnet** | on demand | bucket / object metadata, storage-provider list, chain head; no clearnet fallback |
 | BSC live block stream (\`GET /heads\`, \`/heads/stream\`) | BSC WebSocket node (\`wss://bsc-rpc.publicnode.com\`) | **mixnet** | on demand | wss upgrade + \`eth_subscribe\` + every pushed frame ride the tunnel (\`MixWebSocket\`); no clearnet fallback |
 | Exit-IP / geo echo | ipwho.is and fallbacks | **mixnet** | at tunnel start | shows what address destinations see |
 | DNS for all of the above | resolver at the exit | **mixnet** | per new host | local resolver never sees the chain endpoint name |
@@ -107,7 +111,7 @@ Latency in ms. *direct* = same request over clearnet from the same machine, meas
 |---|---|---|---|---|---|---|
 ${rows.map((r) => `| ${LABEL[r.flow]} | ${r.n} | ${pct(r.ok, r.n)} | ${r.directMed ?? '-'} | ${r.coldMed ?? '-'} | ${r.warmMed ?? '-'} | ${r.warmP90 ?? '-'} |`).join('\n')}
 
-${wssNote}DNS: names are resolved inside the tunnel (\`mixDNS\`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
+${newNote}${wssNote}DNS: names are resolved inside the tunnel (\`mixDNS\`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
 
 ## Exit distribution
 

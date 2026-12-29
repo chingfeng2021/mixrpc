@@ -1,16 +1,16 @@
 # mixrpc — routing measurement report
 
-Generated 2026-12-29T05:02:17.510Z from `report/samples.jsonl` by `bin/route_report.mjs`.
+Generated 2026-12-29T18:23:45.300Z from `report/samples.jsonl` by `bin/route_report.mjs`.
 Every number below is measured, not estimated. Reproduce: `node bin/route_probe.mjs >> report/samples.jsonl` (one line = one fresh mixnet session), then `node bin/route_report.mjs`.
 
 ## Headline
 
 | | |
 |---|---|
-| Independent mixnet sessions | **30** ok / 32 attempted |
-| Requests sent through the mixnet | **460** ok / 462 (99.6%) |
-| Flow types covered | **6** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS, WebSocket subscription) |
-| Distinct exit IPs observed | **27** in **17** countries |
+| Independent mixnet sessions | **33** ok / 36 attempted |
+| Requests sent through the mixnet | **535** ok / 537 (99.6%) |
+| Flow types covered | **9** (BSC JSON-RPC reads ×3, opBNB L2 read, BSC-testnet signed-transaction broadcast, BNB Greenfield storage-chain read, plain HTTPS GET, DNS, WebSocket subscription) |
+| Distinct exit IPs observed | **30** in **18** countries |
 | Sessions where exit IP == real IP | **0** |
 | Direct (clearnet) connects by app traffic after tunnel armed | **0** — leaks: **0** |
 | Tunnel setup time | median 7227 ms, p90 9250 ms |
@@ -24,6 +24,8 @@ Every outbound connection the service makes, where it goes, and why. Live copy: 
 | Flow | Destination | Route | When | Why / exception |
 |---|---|---|---|---|
 | BSC JSON-RPC (`POST /rpc`, all methods) | BSC RPC node | **mixnet** | every request | the product; there is no clearnet fallback — if the tunnel is down the request fails (fail-closed) |
+| opBNB / BSC testnet / opBNB testnet JSON-RPC (`POST /rpc?chain=opbnb|bsc-testnet|opbnb-testnet`) | that chain's RPC node | **mixnet** | every request | same tunnel, same fail-closed rule; `eth_sendRawTransaction` (signed-transaction broadcast) is enabled on the testnets, refused on mainnets unless the operator sets `MIXRPC_MAINNET_WRITES=1` |
+| BNB Greenfield reads (`GET /greenfield/...`) | `greenfield-chain.bnbchain.org` | **mixnet** | on demand | bucket / object metadata, storage-provider list, chain head; no clearnet fallback |
 | BSC live block stream (`GET /heads`, `/heads/stream`) | BSC WebSocket node (`wss://bsc-rpc.publicnode.com`) | **mixnet** | on demand | wss upgrade + `eth_subscribe` + every pushed frame ride the tunnel (`MixWebSocket`); no clearnet fallback |
 | Exit-IP / geo echo | ipwho.is and fallbacks | **mixnet** | at tunnel start | shows what address destinations see |
 | DNS for all of the above | resolver at the exit | **mixnet** | per new host | local resolver never sees the chain endpoint name |
@@ -41,14 +43,19 @@ Latency in ms. *direct* = same request over clearnet from the same machine, meas
 
 | Flow | n | success | direct median | mix cold median | mix warm median | mix warm p90 |
 |---|---|---|---|---|---|---|
-| BSC `eth_blockNumber` (HTTPS POST) | 90 | 100.0% | 366 | 6617 | 733 | 1033 |
-| BSC `eth_call` CAKE.totalSupply (HTTPS POST) | 90 | 100.0% | 75 | 722 | 759 | 1353 |
-| BSC `eth_getBalance` (HTTPS POST) | 90 | 100.0% | 73 | 737 | 688 | 1114 |
-| HTTPS GET (exit-IP echo) | 90 | 100.0% | 82 | 6251 | 834 | 2107 |
-| DNS resolution inside the mixnet | 90 | 97.8% | - | - | 2946 | 5719 |
-| BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block | 12 | 100.0% | 641 | 6865 | - | - |
+| BSC `eth_blockNumber` (HTTPS POST) | 99 | 100.0% | 363 | 6202 | 710 | 992 |
+| BSC `eth_call` CAKE.totalSupply (HTTPS POST) | 99 | 100.0% | 74 | 722 | 752 | 1306 |
+| BSC `eth_getBalance` (HTTPS POST) | 99 | 100.0% | 73 | 714 | 691 | 1087 |
+| opBNB (L2, chain 204) `eth_blockNumber` (HTTPS POST) | 9 | 100.0% | 282 | 6250 | 618 | 1168 |
+| BSC testnet (chain 97) `eth_sendRawTransaction`, signed tx (HTTPS POST) | 9 | 100.0% | 356 | 5398 | 918 | 1384 |
+| BNB Greenfield latest block (HTTPS GET, REST) | 9 | 100.0% | 301 | 6184 | 1024 | 1174 |
+| HTTPS GET (exit-IP echo) | 99 | 100.0% | 81 | 6251 | 828 | 1530 |
+| DNS resolution inside the mixnet | 99 | 98.0% | - | - | 2946 | 5529 |
+| BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block | 15 | 100.0% | 583 | 5916 | - | - |
 
-WebSocket: a long-lived `wss://` subscription to BSC `newHeads` opened through the mixnet in 12 sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): 4998 ms vs 237 ms direct. Once open, 61 block headers were pushed with a median gap of 457 ms between consecutive headers — i.e. the stream keeps pace with BSC block production.
+opBNB, BSC-testnet broadcast and Greenfield were added to the probe on 2026-12-30, hence their smaller n. The broadcast flow sends a real, correctly signed legacy transaction from a fresh throwaway key that holds no tBNB: the testnet node decodes and validates it and answers `insufficient funds` — "success" here means that round trip completed through the mixnet (HTTP 200 + JSON-RPC reply), i.e. the write path works without the node ever seeing our IP. Funded transactions that are actually mined are shown in the live demo.
+
+WebSocket: a long-lived `wss://` subscription to BSC `newHeads` opened through the mixnet in 15 sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): 4923 ms vs 235 ms direct. Once open, 76 block headers were pushed with a median gap of 457 ms between consecutive headers — i.e. the stream keeps pace with BSC block production.
 
 DNS: names are resolved inside the tunnel (`mixDNS`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
 
@@ -58,12 +65,12 @@ Each session builds a new client identity and the network assigns an exit gatewa
 
 ```
 Netherlands      ████████████████████ 5
+Finland          ████████████ 3
+Czechia          ████████████ 3
 France           ████████ 2
 Singapore        ████████ 2
 Hungary          ████████ 2
 Germany          ████████ 2
-Finland          ████████ 2
-Czechia          ████████ 2
 United Kingdom   ████████ 2
 Canada           ████████ 2
 Indonesia        ████████ 2
@@ -74,6 +81,7 @@ Brazil           ████ 1
 Italy            ████ 1
 Iceland          ████ 1
 South Korea      ████ 1
+United States    ████ 1
 ```
 
 | # | time (UTC) | exit IP | exit country | setup ms | reqs ok | leaks |
@@ -110,6 +118,10 @@ South Korea      ████ 1
 | 30 | 04:58:13 | 31.97.111.152 | Indonesia | 8213 | 16/16 | 0 |
 | 31 | 04:59:31 | 185.246.188.207 | Netherlands | 7951 | 16/16 | 0 |
 | 32 | 05:00:57 | 138.226.252.54 | Canada | 6619 | 16/16 | 0 |
+| 33 | 18:18:33 | 141.227.135.154 | Czechia | 7250 | 25/25 | 0 |
+| 34 | 18:20:04 | — | session failed: operation timed out | | | |
+| 35 | 18:21:19 | 185.100.86.120 | Finland | 7098 | 25/25 | 0 |
+| 36 | 18:22:29 | 217.28.130.72 | United States | 11671 | 25/25 | 0 |
 
 ## Bypass detection
 
@@ -117,12 +129,14 @@ South Korea      ████ 1
 
 ## Tunnel lifetime (long-running service)
 
-A mixnet tunnel can go silently dead (exit stops answering while the client still reports `connected`). The service detects this with its own heartbeat (20 s period, 2 misses → restart with a fresh tunnel; detection ≤ ~40 s) and logs every such restart. Since 2026-12-28T19:11Z: **2** heartbeat-detected tunnel deaths; tunnel age at death: min 450 s, median 1385 s, max 1385 s. During a restart requests fail closed (HTTP 5xx) — they are never sent over clearnet.
+A mixnet tunnel can go silently dead (exit stops answering while the client still reports `connected`). The service detects this with its own heartbeat (20 s period, 2 misses → restart with a fresh tunnel; detection ≤ ~40 s) and logs every such restart. Since 2026-12-28T19:11Z: **4** heartbeat-detected tunnel deaths; tunnel age at death: min 66 s, median 1385 s, max 6497 s. During a restart requests fail closed (HTTP 5xx) — they are never sent over clearnet.
 
 | detected (UTC) | tunnel age | reason |
 |---|---|---|
 | 2026-12-28T19:11:42 | 1385 s | 2 consecutive heartbeat failures: The operation was aborted due to tim |
 | 2026-12-28T19:19:22 | 450 s | 2 consecutive heartbeat failures: The operation was aborted due to tim |
+| 2026-12-29T15:12:47 | 66 s | startup failed: operation timed out |
+| 2026-12-29T17:01:14 | 6497 s | 2 consecutive heartbeat failures: The operation was aborted due to tim |
 
 ## Honest limits
 
@@ -130,4 +144,4 @@ A mixnet tunnel can go silently dead (exit stops answering while the client stil
 - Exit choice is the network's, per session; a long-lived service keeps one exit until it reconnects.
 - Cold requests cost seconds (handshake through 3 mix hops + cover traffic). Fine for wallet/agent reads, not for HFT.
 - Country comes from public geo-IP lookups made *through* the tunnel; geo databases can be wrong about datacenter IPs.
-- Sample size is 30 sessions from one origin host; it shows the system works and how it behaves, not network-wide statistics.
+- Sample size is 33 sessions from one origin host; it shows the system works and how it behaves, not network-wide statistics.

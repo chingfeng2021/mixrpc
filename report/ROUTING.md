@@ -1,19 +1,19 @@
 # mixrpc — routing measurement report
 
-Generated 2026-12-28T21:20:28.452Z from `report/samples.jsonl` by `bin/route_report.mjs`.
+Generated 2026-12-29T05:02:17.510Z from `report/samples.jsonl` by `bin/route_report.mjs`.
 Every number below is measured, not estimated. Reproduce: `node bin/route_probe.mjs >> report/samples.jsonl` (one line = one fresh mixnet session), then `node bin/route_report.mjs`.
 
 ## Headline
 
 | | |
 |---|---|
-| Independent mixnet sessions | **26** ok / 28 attempted |
-| Requests sent through the mixnet | **396** ok / 398 (99.5%) |
+| Independent mixnet sessions | **30** ok / 32 attempted |
+| Requests sent through the mixnet | **460** ok / 462 (99.6%) |
 | Flow types covered | **6** (3 BSC JSON-RPC methods, plain HTTPS GET, DNS, WebSocket subscription) |
-| Distinct exit IPs observed | **24** in **17** countries |
+| Distinct exit IPs observed | **27** in **17** countries |
 | Sessions where exit IP == real IP | **0** |
 | Direct (clearnet) connects by app traffic after tunnel armed | **0** — leaks: **0** |
-| Tunnel setup time | median 7140 ms, p90 9250 ms |
+| Tunnel setup time | median 7227 ms, p90 9250 ms |
 
 Real origin: 104.129.181.135 (Canada). The BSC RPC node and every other destination only ever saw the exit IPs below.
 
@@ -41,14 +41,14 @@ Latency in ms. *direct* = same request over clearnet from the same machine, meas
 
 | Flow | n | success | direct median | mix cold median | mix warm median | mix warm p90 |
 |---|---|---|---|---|---|---|
-| BSC `eth_blockNumber` (HTTPS POST) | 78 | 100.0% | 367 | 6202 | 733 | 939 |
-| BSC `eth_call` CAKE.totalSupply (HTTPS POST) | 78 | 100.0% | 77 | 713 | 752 | 1050 |
-| BSC `eth_getBalance` (HTTPS POST) | 78 | 100.0% | 73 | 662 | 680 | 1043 |
-| HTTPS GET (exit-IP echo) | 78 | 100.0% | 81 | 6124 | 845 | 1333 |
-| DNS resolution inside the mixnet | 78 | 97.4% | - | - | 2668 | 4530 |
-| BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block | 8 | 100.0% | 586 | 5519 | - | - |
+| BSC `eth_blockNumber` (HTTPS POST) | 90 | 100.0% | 366 | 6617 | 733 | 1033 |
+| BSC `eth_call` CAKE.totalSupply (HTTPS POST) | 90 | 100.0% | 75 | 722 | 759 | 1353 |
+| BSC `eth_getBalance` (HTTPS POST) | 90 | 100.0% | 73 | 737 | 688 | 1114 |
+| HTTPS GET (exit-IP echo) | 90 | 100.0% | 82 | 6251 | 834 | 2107 |
+| DNS resolution inside the mixnet | 90 | 97.8% | - | - | 2946 | 5719 |
+| BSC `eth_subscribe(newHeads)` (WebSocket, wss) — time to first block | 12 | 100.0% | 641 | 6865 | - | - |
 
-WebSocket: a long-lived `wss://` subscription to BSC `newHeads` opened through the mixnet in 8 sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): 4644 ms vs 233 ms direct. Once open, 40 block headers were pushed with a median gap of 439 ms between consecutive headers — i.e. the stream keeps pace with BSC block production.
+WebSocket: a long-lived `wss://` subscription to BSC `newHeads` opened through the mixnet in 12 sessions (added to the probe later than the other flows, hence the smaller n). Median time to open (TCP+TLS+upgrade through the mixnet): 4998 ms vs 237 ms direct. Once open, 61 block headers were pushed with a median gap of 457 ms between consecutive headers — i.e. the stream keeps pace with BSC block production.
 
 DNS: names are resolved inside the tunnel (`mixDNS`), so the local resolver never learns which chain endpoint is being queried. Cached answers (<5 ms) are excluded from the warm figures.
 
@@ -57,23 +57,23 @@ DNS: names are resolved inside the tunnel (`mixDNS`), so the local resolver neve
 Each session builds a new client identity and the network assigns an exit gateway; we do not pin one.
 
 ```
-Netherlands      ████████████████████ 3
-France           █████████████ 2
-Singapore        █████████████ 2
-Hungary          █████████████ 2
-Germany          █████████████ 2
-Finland          █████████████ 2
-Czechia          █████████████ 2
-United Kingdom   █████████████ 2
-Belgium          ███████ 1
-Taiwan           ███████ 1
-India            ███████ 1
-Canada           ███████ 1
-Indonesia        ███████ 1
-Brazil           ███████ 1
-Italy            ███████ 1
-Iceland          ███████ 1
-South Korea      ███████ 1
+Netherlands      ████████████████████ 5
+France           ████████ 2
+Singapore        ████████ 2
+Hungary          ████████ 2
+Germany          ████████ 2
+Finland          ████████ 2
+Czechia          ████████ 2
+United Kingdom   ████████ 2
+Canada           ████████ 2
+Indonesia        ████████ 2
+Belgium          ████ 1
+Taiwan           ████ 1
+India            ████ 1
+Brazil           ████ 1
+Italy            ████ 1
+Iceland          ████ 1
+South Korea      ████ 1
 ```
 
 | # | time (UTC) | exit IP | exit country | setup ms | reqs ok | leaks |
@@ -106,6 +106,10 @@ South Korea      ███████ 1
 | 26 | 21:15:50 | — | session failed: no exit | | | |
 | 27 | 21:17:57 | 38.45.82.85 | Czechia | 6336 | 16/16 | 0 |
 | 28 | 21:19:00 | 85.155.176.78 | South Korea | 7444 | 16/16 | 0 |
+| 29 | 04:57:08 | 91.226.227.27 | Netherlands | 8804 | 16/16 | 0 |
+| 30 | 04:58:13 | 31.97.111.152 | Indonesia | 8213 | 16/16 | 0 |
+| 31 | 04:59:31 | 185.246.188.207 | Netherlands | 7951 | 16/16 | 0 |
+| 32 | 05:00:57 | 138.226.252.54 | Canada | 6619 | 16/16 | 0 |
 
 ## Bypass detection
 
@@ -126,4 +130,4 @@ A mixnet tunnel can go silently dead (exit stops answering while the client stil
 - Exit choice is the network's, per session; a long-lived service keeps one exit until it reconnects.
 - Cold requests cost seconds (handshake through 3 mix hops + cover traffic). Fine for wallet/agent reads, not for HFT.
 - Country comes from public geo-IP lookups made *through* the tunnel; geo databases can be wrong about datacenter IPs.
-- Sample size is 26 sessions from one origin host; it shows the system works and how it behaves, not network-wide statistics.
+- Sample size is 30 sessions from one origin host; it shows the system works and how it behaves, not network-wide statistics.

@@ -21,6 +21,25 @@ Body is a standard BSC JSON-RPC object, forwarded verbatim over the mixnet to
 Point ethers / any BNB tool straight at it — zero changes. `eth_call` works
 (verified against a real BEP-20).
 
+**Chains.** `POST /rpc?chain=<name>` (or `POST /rpc/<name>`) picks the upstream; all of them ride the same mixnet tunnel. `GET /chains` lists them with live counters.
+
+| chain | chainId | signed-tx broadcast (`eth_sendRawTransaction`) |
+|---|---|---|
+| `bsc` (default) | 56 | off unless `MIXRPC_MAINNET_WRITES=1` |
+| `opbnb` | 204 | off unless `MIXRPC_MAINNET_WRITES=1` |
+| `bsc-testnet` | 97 | **on** |
+| `opbnb-testnet` | 5611 | **on** |
+
+The transaction is signed locally by the wallet; mixrpc only relays the raw bytes, so the RPC node
+learns the transaction but not the IP that submitted it. Refused mainnet writes come back as a normal
+JSON-RPC error (`-32601`). Upstreams: `BSC_RPC`, `OPBNB_RPC`, `BSC_TESTNET_RPC`, `OPBNB_TESTNET_RPC`.
+
+### `GET /greenfield/...` — BNB Greenfield reads over the mixnet
+Read-only view of the Greenfield storage chain (`GREENFIELD_API`, default `https://greenfield-chain.bnbchain.org`):
+`/greenfield/latest` (chain id + height), `/greenfield/sps` (storage providers),
+`/greenfield/bucket/<name>`, `/greenfield/objects/<bucket>`, `/greenfield/object/<bucket>/<object>`.
+Reply: `{v:1, via:"nym-mixnet", network, upstream, ms, data}`. Fail-closed like `/rpc`.
+
 ```
 curl -s -X POST http://127.0.0.1:8795/rpc -H 'content-type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"eth_blockNumber","params":[]}'
@@ -98,7 +117,7 @@ Tunnel takes ~7–18s to come up. Memory steady ~140 MB (safe on this 2 GB box).
 - `src/tunnel.mjs` — Nym mix-fetch wrapper: startTunnel / mfetch / mheads (WebSocket) / status / sampleExit.
 - `src/guard.mjs`  — bypass guard: records every direct TCP connect; after the
   tunnel arms, any non-Nym connect is a counted leak.
-- `src/server.mjs` — the `/rpc` + `/heads` + `/status` HTTP contract above.
+- `src/server.mjs` — the `/rpc` (multi-chain) + `/greenfield` + `/heads` + `/status` HTTP contract above.
 - `scratch/`       — throwaway probes (gitignored).
 
 ## Known gaps / next

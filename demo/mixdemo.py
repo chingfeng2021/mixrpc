@@ -50,6 +50,16 @@ _run_lock = asyncio.Lock()
 _rpc_sem = asyncio.Semaphore(2)
 _last_run: tuple[float, dict] | None = None
 _ADDR = re.compile(r"^0x[0-9a-fA-F]{40}$")
+CHAINS = {"bsc": (56, "BNB Smart Chain mainnet"), "opbnb": (204, "opBNB mainnet"),
+          "bsc-testnet": (97, "BNB Smart Chain testnet"), "opbnb-testnet": (5611, "opBNB testnet")}
+TESTNETS = ("bsc-testnet", "opbnb-testnet")
+_READS = ("eth_blockNumber", "eth_call", "eth_getBalance", "eth_gasPrice", "eth_chainId",
+          "eth_getBlockByNumber", "eth_getTransactionCount", "eth_getTransactionReceipt")
+WRITES_DAILY = 500    # signed testnet transactions relayed per UTC day, everyone together
+TX_EVERY = 600        # the demo page broadcasts its own testnet transaction at most this often (seconds)
+KEYFILE = Path("/home/habitat/habitat/world/home/.secrets/x402_test_buyer.json")   # throwaway demo wallet, testnet use only
+_writes = 0
+_last_tx: tuple[float, dict] | None = None
 
 
 def _client() -> httpx.AsyncClient:
@@ -65,12 +75,13 @@ def _ip(request: Request) -> str:
 
 def _allow(request: Request, kind: str, cap: int) -> bool:
     """Per-IP daily counter, in memory only."""
-    global _day, _fwd
+    global _day, _fwd, _writes
     day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
     if day != _day:
         _day = day
         _seen.clear()
         _fwd = 0
+        _writes = 0
     k = f"{kind}:{_ip(request)}"
     _seen[k] = _seen.get(k, 0) + 1
     return _seen[k] <= cap
@@ -97,22 +108,30 @@ def _note(msg: str) -> None:
         pass
 
 
-async def rpc(method: str, params: list) -> tuple[object, int]:
-    """One read-only JSON-RPC call through the mixnet. Returns (result, ms)."""
-    global _fwd
-    if method not in ("eth_blockNumber", "eth_call", "eth_getBalance", "eth_gasPrice", "eth_chainId",
-                      "eth_getBlockByNumber", "eth_getTransactionCount", "eth_getTransactionReceipt"):
+async def rpc(method: str, params: list, chain: str = "bsc") -> tuple[object, int]:
+    """One JSON-RPC call through the mixnet. Reads on any chain; signed-transaction broadcast on testnets only. Returns (result, ms)."""
+    global _fwd, _writes
+    if chain not in CHAINS:
+        raise MixError("unknown chain; use one of: " + ", ".join(CHAINS))
+    write = method == "eth_sendRawTransaction"
+    if write:
+        if chain not in TESTNETS:
+            raise MixError("signed transactions are relayed on testnets only (bsc-testnet, opbnb-testnet)")
+        if _writes >= WRITES_DAILY:
+            raise MixError("daily testnet relay budget used up, try again tomorrow (UTC)")
+        _writes += 1
+    elif method not in _READS:
         raise MixError("method not allowed")
     if _fwd >= GLOBAL_DAILY:
         raise MixError("daily demo budget used up, try again tomorrow (UTC)")
     _fwd += 1
-    for attempt in (1, 2):   # one retry: the tunnel occasionally drops a single request; still never a clearnet fallback
+    for attempt in ((1,) if write else (1, 2)):   # one retry: the tunnel occasionally drops a single request; still never a clearnet fallback
         try:
             async with _rpc_sem:   # the tunnel handles calls best a couple at a time
                 t = time.monotonic()
-                r = await _client().post(MIX + "/rpc", json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
+                r = await _client().post(MIX + "/rpc?chain=" + chain, json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params}, timeout=15)
         except httpx.HTTPError as e:
-            if attempt == 1 and time.monotonic() - t < 3:   # quick failure: retry; a timeout: do not make the caller wait twice
+            if attempt == 1 and not write and time.monotonic() - t < 3:   # quick failure: retry; a timeout: do not make the caller wait twice
                 await asyncio.sleep(1.5)
                 continue
             raise MixError(f"mixrpc unreachable ({type(e).__name__})")
@@ -126,7 +145,7 @@ async def rpc(method: str, params: list) -> tuple[object, int]:
         raise MixError("mixnet tunnel is restarting (fails closed, never falls back to clearnet); retry in ~15 s")
     j = r.json()
     if "error" in j:
-        raise MixError(f"BSC node error: {str(j['error'].get('message', j['error']))[:200]}")
+        raise MixError(f"node error: {str(j['error'].get('message', j['error']))[:200]}")
     return j.get("result"), ms
 
 
@@ -136,6 +155,48 @@ async def _get(path: str, timeout: float = 30) -> dict:
         return r.json() if r.status_code == 200 else {}
     except (httpx.HTTPError, ValueError):
         return {}
+
+
+async def gf(path: str) -> tuple[dict, int]:
+    """One BNB Greenfield read through the mixnet. Returns (data, ms)."""
+    global _fwd
+    if _fwd >= GLOBAL_DAILY:
+        raise MixError("daily demo budget used up, try again tomorrow (UTC)")
+    _fwd += 1
+    try:
+        async with _rpc_sem:
+            r = await _client().get(MIX + "/greenfield/" + path, timeout=30)
+    except httpx.HTTPError as e:
+        raise MixError(f"mixrpc unreachable ({type(e).__name__})")
+    if r.status_code != 200:
+        raise MixError(f"Greenfield read failed (HTTP {r.status_code}); the tunnel may be restarting, retry in ~15 s")
+    j = r.json()
+    return j.get("data") or {}, int(j.get("ms") or 0)
+
+
+async def testnet_tx() -> dict:
+    """Sign a 0-value self-transfer on BSC testnet with the demo wallet and broadcast it through the mixnet."""
+    global _last_tx
+    if _last_tx and time.time() - _last_tx[0] < (TX_EVERY if _last_tx[1].get("accepted") else 60):
+        return {**_last_tx[1], "reused": True}
+    from eth_account import Account
+    acct = Account.from_key(json.loads(KEYFILE.read_text())["private_key"])
+    ch = "bsc-testnet"
+    (nonce, _), (gp, _), (bal, _) = await asyncio.gather(
+        rpc("eth_getTransactionCount", [acct.address, "pending"], ch), rpc("eth_gasPrice", [], ch), rpc("eth_getBalance", [acct.address, "latest"], ch))
+    signed = acct.sign_transaction({"nonce": int(nonce, 16), "gasPrice": int(gp, 16), "gas": 21000, "to": acct.address,
+                                    "value": 0, "data": b"", "chainId": CHAINS[ch][0]})
+    h = signed.raw_transaction.hex()
+    th = signed.hash.hex()
+    out = {"chain": ch, "chainId": CHAINS[ch][0], "from": acct.address, "nonce": int(nonce, 16), "gasPriceGwei": int(gp, 16) / 1e9,
+           "walletBalanceTBNB": _units(bal), "txHash": th if th.startswith("0x") else "0x" + th, "reused": False}
+    try:
+        res, ms = await rpc("eth_sendRawTransaction", [h if h.startswith("0x") else "0x" + h], ch)
+        out.update(accepted=True, txHash=res, ms=ms, explorer=f"https://testnet.bscscan.com/tx/{res}")
+    except MixError as e:
+        out.update(accepted=False, ms=None, nodeReply=str(e))
+    _last_tx = (time.time(), out)
+    return out
 
 
 def _call(to: str, data: str) -> list:
@@ -189,7 +250,34 @@ async def run_demo() -> dict:
                     "cached": False, "origin": {"ip": st.get("directIp") or before.get("directIp"), "country": st.get("directCountry") or before.get("directCountry")},
                     "mixExit": {"ip": None, "country": None}, "tunnelUptimeSec": None, "steps": steps, "allOk": False,
                     "guard": st.get("guard") or before.get("guard") or {}, "leaktest": None, "tunnelUp": False}
+        extras: list[dict] = []
+
+        async def extra(label: str, how: str, coro, show):
+            try:
+                res, ms = await coro
+                extras.append({"label": label, "method": how, "ok": True, "ms": ms, **show(res)})
+            except (MixError, ValueError, TypeError, KeyError, OSError) as e:
+                extras.append({"label": label, "method": how, "ok": False, "ms": None, "value": str(e)[:240]})
+
+        async def _tx():
+            d = await testnet_tx()
+            return d, d.get("ms")
+
+        def _txshow(d):
+            if d.get("accepted"):
+                return {"value": f"accepted by the testnet node — tx {d['txHash']}" + (" (sent a few minutes ago; the page broadcasts at most one per 10 min)" if d.get("reused") else ""),
+                        "link": d.get("explorer"), "tx": d}
+            return {"ok": None, "tx": d, "value": "signed transaction travelled through the mixnet and was decoded by the testnet node, which answered: "
+                    + str(d.get("nodeReply"))[:160] + f" — demo wallet {d['from']} holds {d['walletBalanceTBNB']:g} tBNB"}
+
         res = await asyncio.gather(
+            extra("opBNB mainnet (L2): latest block", "eth_blockNumber · chain=opbnb", rpc("eth_blockNumber", [], "opbnb"),
+                  lambda r: {"value": f"{int(r, 16):,} (chain id 204)"}),
+            extra("BNB Greenfield mainnet: chain head", "GET /greenfield/latest", gf("latest"),
+                  lambda r: {"value": f"{r['chainId']} · height {int(r['height']):,}"}),
+            extra("BNB Greenfield: bucket \"bnb\" metadata", "GET /greenfield/bucket/bnb", gf("bucket/bnb"),
+                  lambda r: {"value": "owner {} · {} · id {}".format(r["bucket_info"]["owner"], r["bucket_info"]["visibility"].replace("VISIBILITY_TYPE_", "").lower(), r["bucket_info"]["id"])}),
+            extra("BSC testnet: sign and broadcast a transaction (0-value self-transfer)", "eth_sendRawTransaction · chain=bsc-testnet", _tx(), _txshow),
             step("Latest block", "eth_blockNumber", [], lambda r: f"{int(r, 16):,}"),
             step("Gas price", "eth_gasPrice", [], lambda r: f"{int(r, 16) / 1e9:g} gwei"),
             step("BEP-20 read: CAKE.symbol()", "eth_call", _call(CAKE, "0x95d89b41"), _abi_string),
@@ -211,6 +299,7 @@ async def run_demo() -> dict:
             "tunnelUptimeSec": after.get("tunnelUptimeSec"),
             "heartbeat": after.get("heartbeat"),
             "steps": steps,
+            "extras": extras,
             "allOk": bool(steps) and all(s["ok"] for s in steps),
             "guard": after.get("guard") or {},
             "leaktest": {k: leak.get(k) for k in ("attempted", "detected", "detectedConnects", "appLeaks", "clean")} if leak else None,
@@ -312,6 +401,7 @@ A bypass guard proves no request slipped out over the clearnet. Works with ether
 <tr><td>1</td><td>Shows this server's <b>real IP</b> and the <b>mixnet exit IP</b> that BNB Chain actually sees.</td></tr>
 <tr><td>2</td><td>Sends 7 real read calls to BNB Smart Chain mainnet through the mixnet: chain id, latest block, gas price,
 a BEP-20 read (CAKE symbol and total supply), a wallet's BNB balance, and PancakeSwap pair reserves.</td></tr>
+<tr><td>+</td><td>Goes beyond BSC mainnet through the same tunnel: reads <b>opBNB</b> and <b>BNB Greenfield</b>, and signs and broadcasts a transaction on <b>BSC testnet</b>.</td></tr>
 <tr><td>3</td><td>Reads the <b>bypass guard</b>: how many app connections went to the clearnet since the tunnel armed (must be 0).</td></tr>
 <tr><td>+</td><td><a href="{BASE}/heads">Live blocks</a>: a WebSocket <code>newHeads</code> subscription opened inside the mixnet — streaming, not just request/response.</td></tr>
 <tr><td>4</td><td>Runs a <b>leak test</b>: makes one deliberate direct connection and shows the guard catching it.</td></tr>
@@ -319,7 +409,7 @@ a BEP-20 read (CAKE symbol and total supply), a wallet's BNB balance, and Pancak
 {report_html}
 <h2 id="mcp">MCP server — private BNB Chain access for AI agents</h2>
 <p>An agent that queries a chain reveals what it is interested in, and from where. This MCP server gives Claude, Cursor or any MCP client
-read access to BNB Smart Chain where the RPC provider only ever sees a mixnet exit. Every tool result carries the routing evidence.</p>
+access to BNB Smart Chain, opBNB and BNB Greenfield (reads) plus signed-transaction relay on testnets, where the RPC provider only ever sees a mixnet exit. Every tool result carries the routing evidence.</p>
 <pre>{{
   "mcpServers": {{
     "bnb-private-rpc": {{ "type": "http", "url": "{BASE}/mcp" }}
@@ -460,6 +550,14 @@ async def run_html(request: Request):
         f'{"<br><code class=dim>" + _e(s["raw"][:42] + ("…" if len(s["raw"]) > 42 else "")) + "</code>" if s.get("raw") else ""}</td>'
         f'<td class="n">{_e(s["ms"])} ms</td><td class="{"ok" if s["ok"] else "bad"}">{"✓" if s["ok"] else "✗"}</td></tr>'
         for s in d["steps"])
+    def _mark(s):
+        return ('<td class="ok">✓</td>' if s["ok"] else '<td class="dim">◌</td>' if s["ok"] is None else '<td class="bad">✗</td>')
+    xrows = "".join(
+        f'<tr><td>{_e(s["label"])}<br><code class="dim">{_e(s["method"])}</code></td>'
+        f'<td>{"<b>" + _e(s["value"]) + "</b>" if s["ok"] else ("<span class=dim>" if s["ok"] is None else "<span class=bad>") + _e(s["value"]) + "</span>"}'
+        f'{" <a href=" + chr(34) + _e(s["link"]) + chr(34) + ">view on BscScan testnet</a>" if s.get("link") else ""}</td>'
+        f'<td class="n">{_e(s["ms"]) + " ms" if s.get("ms") else ""}</td>{_mark(s)}</tr>'
+        for s in d.get("extras") or [])
     leak = set(g.get("clearnetAfterArm") or [])
     infra = set(g.get("nymInfraAfterArm") or [])
     selft = set(g.get("selfTestAfterArm") or [])
@@ -500,6 +598,8 @@ async def run_html(request: Request):
 <h2>② Real BNB Chain data, fetched through the mixnet</h2>
 <div class="card"><table><tr><th>Query</th><th>Result</th><th>Latency</th><th></th></tr>{rows}</table></div>
 
+{"<h2>②b The rest of the BNB stack, same tunnel: opBNB, Greenfield, and a signed testnet transaction</h2><div class=card><table><tr><th>Flow</th><th>Result</th><th>Latency</th><th></th></tr>" + xrows + "</table><p class=dim>Mainnet access is read-only by design; signed transactions are relayed on testnets only. The transaction is signed on this server with a throwaway demo wallet, so the node sees neither the sender's IP nor a wallet tied to anyone.</p></div>" if xrows else ""}
+
 <h2>③ Bypass guard</h2>
 <div class="row">
 <div class="card"><div class="k">App connections to clearnet since tunnel armed</div><div class="big {"ok" if g.get("leaks") == 0 else "bad"}">{_e(g.get("leaks"))}</div></div>
@@ -528,11 +628,11 @@ Full flow inventory: <a href="{REPO}/blob/main/report/ROUTING.md">ROUTING.md</a>
 _A = {"type": "string", "pattern": "^0x[0-9a-fA-F]{40}$"}
 TOOLS = [
     {"name": "bnb_chain_status", "title": "BNB Chain status",
-     "description": "Latest block number and gas price on BNB Smart Chain mainnet, fetched through the Nym mixnet.",
-     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+     "description": "Latest block number and gas price on BNB Smart Chain (default), opBNB, or their testnets, fetched through the Nym mixnet.",
+     "inputSchema": {"type": "object", "properties": {"chain": {"type": "string", "enum": list(CHAINS), "description": "Default: bsc (mainnet). Also opbnb, bsc-testnet, opbnb-testnet"}}, "additionalProperties": False}},
     {"name": "bnb_get_balance", "title": "BNB balance of an address",
      "description": "Native BNB balance of any address, fetched through the Nym mixnet.",
-     "inputSchema": {"type": "object", "properties": {"address": {**_A, "description": "Account address"}}, "required": ["address"]}},
+     "inputSchema": {"type": "object", "properties": {"address": {**_A, "description": "Account address"}, "chain": {"type": "string", "enum": list(CHAINS), "description": "Default: bsc (mainnet). Also opbnb, bsc-testnet, opbnb-testnet"}}, "required": ["address"]}},
     {"name": "bnb_token_info", "title": "BEP-20 token info",
      "description": "Symbol, name, decimals and total supply of a BEP-20 token contract.",
      "inputSchema": {"type": "object", "properties": {"token": {**_A, "description": "BEP-20 contract address"}}, "required": ["token"]}},
@@ -546,14 +646,28 @@ TOOLS = [
     {"name": "bnb_eth_call", "title": "Raw read-only contract call",
      "description": "Raw eth_call against any BNB Smart Chain contract (read-only), routed through the Nym mixnet.",
      "inputSchema": {"type": "object", "properties": {"to": {**_A, "description": "Contract address"},
-                                                      "data": {"type": "string", "pattern": "^0x([0-9a-fA-F]{2}){4,2048}$", "description": "ABI-encoded call data"}},
+                                                      "data": {"type": "string", "pattern": "^0x([0-9a-fA-F]{2}){4,2048}$", "description": "ABI-encoded call data"}, "chain": {"type": "string", "enum": list(CHAINS), "description": "Default: bsc (mainnet). Also opbnb, bsc-testnet, opbnb-testnet"}},
                      "required": ["to", "data"]}},
+    {"name": "greenfield_status", "title": "BNB Greenfield chain head and storage providers",
+     "description": "Chain id, latest height and the storage providers of BNB Greenfield mainnet, fetched through the Nym mixnet.",
+     "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
+    {"name": "greenfield_bucket", "title": "BNB Greenfield bucket metadata",
+     "description": "Owner, visibility, id and status of a BNB Greenfield bucket, read through the Nym mixnet.",
+     "inputSchema": {"type": "object", "properties": {"bucket": {"type": "string", "pattern": "^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", "description": "Bucket name, e.g. bnb"}},
+                     "required": ["bucket"]}},
+    {"name": "bnb_testnet_send_raw_transaction", "title": "Broadcast a signed transaction on a BNB testnet",
+     "description": "Relays an already-signed raw transaction to BSC testnet or opBNB testnet through the Nym mixnet, so the node never sees the sender's IP. "
+                    "Testnets only; mainnet writes are refused. The caller signs; no key is sent to this server.",
+     "inputSchema": {"type": "object", "properties": {"rawTransaction": {"type": "string", "pattern": "^0x([0-9a-fA-F]{2}){60,4096}$", "description": "Signed, RLP-encoded transaction"},
+                                                      "chain": {"type": "string", "enum": list(TESTNETS), "description": "Default: bsc-testnet"}},
+                     "required": ["rawTransaction"]}},
     {"name": "privacy_route_status", "title": "Mixnet route and leak guard status",
      "description": "Real origin IP vs. the Nym mixnet exit IP the chain sees, tunnel uptime, and the bypass guard's leak count.",
      "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False}},
 ]
 for _t in TOOLS:
-    _t["annotations"] = {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
+    _ro = _t["name"] != "bnb_testnet_send_raw_transaction"
+    _t["annotations"] = {"readOnlyHint": _ro, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 
 
 def _need(args: dict, key: str) -> str:
@@ -579,13 +693,32 @@ async def _tool(name: str, a: dict) -> dict:
             raise MixError("mixnet tunnel is restarting; retry in ~15 s")
         return {"originIp": st.get("directIp"), "originCountry": st.get("directCountry"), "mixExitIp": st.get("mixExitIp"),
                 "mixExitCountry": st.get("mixExitCountry"), "tunnelUptimeSec": st.get("tunnelUptimeSec"), "guard": st.get("guard")}
+    ch = a.get("chain") or "bsc"
+    if not isinstance(ch, str) or ch not in CHAINS:
+        raise MixError("'chain' must be one of: " + ", ".join(CHAINS))
+    if name == "greenfield_status":
+        (head, ms), (sps, _) = await asyncio.gather(gf("latest"), gf("sps"))
+        return {"network": "greenfield-mainnet", **head, "storageProviders": sps.get("sps"), "latencyMs": ms}
+    if name == "greenfield_bucket":
+        b = a.get("bucket")
+        if not isinstance(b, str) or not re.match(r"^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$", b):
+            raise MixError("'bucket' must be a Greenfield bucket name (3-63 chars: a-z, 0-9, dot, hyphen)")
+        data, ms = await gf("bucket/" + b)
+        return {"network": "greenfield-mainnet", **data, "latencyMs": ms}
+    if name == "bnb_testnet_send_raw_transaction":
+        raw = a.get("rawTransaction")
+        if not isinstance(raw, str) or not re.match(r"^0x([0-9a-fA-F]{2}){60,4096}$", raw):
+            raise MixError("'rawTransaction' must be a 0x-prefixed signed transaction")
+        tch = a.get("chain") or "bsc-testnet"
+        r, ms = await rpc("eth_sendRawTransaction", [raw], tch)
+        return {"chain": tch, "chainId": CHAINS[tch][0], "txHash": r, "latencyMs": ms}
     if name == "bnb_chain_status":
-        b, g = await asyncio.gather(rpc("eth_blockNumber", []), rpc("eth_gasPrice", []))
-        return {"chainId": 56, "blockNumber": int(b[0], 16), "gasPriceGwei": int(g[0], 16) / 1e9, "latencyMs": max(b[1], g[1])}
+        b, g = await asyncio.gather(rpc("eth_blockNumber", [], ch), rpc("eth_gasPrice", [], ch))
+        return {"chain": ch, "chainId": CHAINS[ch][0], "blockNumber": int(b[0], 16), "gasPriceGwei": int(g[0], 16) / 1e9, "latencyMs": max(b[1], g[1])}
     if name == "bnb_get_balance":
         addr = _need(a, "address")
-        r, ms = await rpc("eth_getBalance", [addr, "latest"])
-        return {"address": addr, "balanceBNB": _units(r), "balanceWei": str(int(r, 16)), "latencyMs": ms}
+        r, ms = await rpc("eth_getBalance", [addr, "latest"], ch)
+        return {"chain": ch, "address": addr, "balanceBNB": _units(r), "balanceWei": str(int(r, 16)), "latencyMs": ms}
     if name == "bnb_token_info":
         return await _token(_need(a, "token"))
     if name == "bnb_token_balance":
@@ -611,12 +744,12 @@ async def _tool(name: str, a: dict) -> dict:
         to, data = _need(a, "to"), a.get("data")
         if not isinstance(data, str) or not re.match(r"^0x([0-9a-fA-F]{2}){4,2048}$", data):
             raise MixError("'data' must be 0x-prefixed ABI-encoded call data")
-        r, ms = await rpc("eth_call", _call(to, data))
-        return {"to": to, "result": r, "latencyMs": ms}
+        r, ms = await rpc("eth_call", _call(to, data), ch)
+        return {"chain": ch, "to": to, "result": r, "latencyMs": ms}
     raise MixError(f"unknown tool '{name}'")
 
 
-INSTRUCTIONS = ("Read-only access to BNB Smart Chain mainnet. Every request is routed through the Nym mixnet, so the RPC provider sees a "
+INSTRUCTIONS = ("Private access to the BNB stack: reads on BNB Smart Chain, opBNB and BNB Greenfield, and relay of signed transactions on testnets. Every request is routed through the Nym mixnet, so the RPC provider sees a "
                 "mixnet exit IP instead of the caller. Calls take roughly 1-7 seconds because of mixnet latency. "
                 "Each result includes a 'route' object with the exit IP and the leak guard state.")
 
@@ -628,7 +761,7 @@ async def _mcp_one(msg: dict):
         return {"jsonrpc": "2.0", "id": mid, "result": {
             "protocolVersion": ver if ver in ("2024-11-05", "2025-03-26", "2025-06-18") else "2025-06-18",
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": {"name": "bnb-private-rpc", "title": "mixrpc — BNB Chain over the Nym mixnet", "version": "0.1.0"},
+            "serverInfo": {"name": "bnb-private-rpc", "title": "mixrpc — BNB Chain over the Nym mixnet", "version": "0.2.0"},
             "instructions": INSTRUCTIONS}}
     if mid is None:
         return None   # notification

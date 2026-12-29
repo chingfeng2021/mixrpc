@@ -2,7 +2,12 @@
 // Binds 127.0.0.1:8795 (localhost only; never exposed raw — rajesh fronts a
 // rate-limited demo route in Caddy).
 //
-//   POST /rpc     standard BSC JSON-RPC, forwarded over the Nym mixnet, raw JSON back.
+//   POST /rpc     standard JSON-RPC, forwarded over the Nym mixnet, raw JSON back.
+//                 ?chain=bsc (default) | opbnb | bsc-testnet | opbnb-testnet  (or POST /rpc/<chain>)
+//                 Signed-transaction broadcast (eth_sendRawTransaction) is on for testnets,
+//                 off for mainnets unless MIXRPC_MAINNET_WRITES=1.
+//   GET  /greenfield/...  BNB Greenfield read API over the mixnet (see GF_ROUTES).
+//   GET  /chains  the upstream table.
 //   GET  /heads   next N BSC block headers via a WebSocket subscription over the mixnet
 //                 (?n=1..10 JSON; /heads/stream = Server-Sent Events, up to 60 s).
 //   GET  /status  fixed-shape telemetry for the demo page (v:1).
@@ -16,6 +21,27 @@ const PORT = 8795;
 const HOST = '127.0.0.1';
 const BSC_RPC = process.env.BSC_RPC || 'https://bsc-dataseed.bnbchain.org';
 const MAX_BODY = 64 * 1024;
+// Upstreams. Every one of them is reached through the same mixnet tunnel.
+const CHAINS = {
+  'bsc': { chainId: 56, testnet: false, rpc: BSC_RPC },
+  'opbnb': { chainId: 204, testnet: false, rpc: process.env.OPBNB_RPC || 'https://opbnb-mainnet-rpc.bnbchain.org' },
+  'bsc-testnet': { chainId: 97, testnet: true, rpc: process.env.BSC_TESTNET_RPC || 'https://bsc-testnet-dataseed.bnbchain.org' },
+  'opbnb-testnet': { chainId: 5611, testnet: true, rpc: process.env.OPBNB_TESTNET_RPC || 'https://opbnb-testnet-rpc.publicnode.com' },
+};
+const MAINNET_WRITES = process.env.MIXRPC_MAINNET_WRITES === '1';
+const WRITE_METHODS = new Set(['eth_sendRawTransaction', 'eth_sendRawTransactionSync', 'eth_sendTransaction', 'eth_sendBundle']);
+const perChain = Object.fromEntries(Object.keys(CHAINS).map((k) => [k, { requests: 0, ok: 0, writes: 0, lastMs: null }]));
+// BNB Greenfield (decentralised storage chain) read-only REST, same tunnel.
+const GF_API = process.env.GREENFIELD_API || 'https://greenfield-chain.bnbchain.org';
+const GF_NAME = '[A-Za-z0-9._-]{1,128}';
+const GF_ROUTES = [
+  [/^\/greenfield\/latest$/, () => '/cosmos/base/tendermint/v1beta1/blocks/latest', (j) => ({ chainId: j.block.header.chain_id, height: Number(j.block.header.height), time: j.block.header.time })],
+  [new RegExp(`^/greenfield/bucket/(${GF_NAME})$`), (m) => `/greenfield/storage/head_bucket/${m[1]}`],
+  [new RegExp(`^/greenfield/object/(${GF_NAME})/(.{1,512})$`), (m) => `/greenfield/storage/head_object/${m[1]}/${m[2].split('/').map(encodeURIComponent).join('/')}`],
+  [new RegExp(`^/greenfield/objects/(${GF_NAME})$`), (m) => `/greenfield/storage/list_objects/${m[1]}?pagination.limit=10`],
+  [/^\/greenfield\/sps$/, () => '/greenfield/storage_providers', (j) => ({ sps: (j.sps || []).map((p) => ({ id: p.id, endpoint: p.endpoint, status: p.status, moniker: p.description && p.description.moniker })) })],
+];
+const gfStat = { requests: 0, ok: 0, lastMs: null };
 
 function readBody(req) {
   return new Promise((resolve, reject) => {
@@ -65,13 +91,51 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, r.ok ? 200 : 502, { v: 1, via: 'nym-mixnet', transport: 'wss', ...r });
       } finally { wsActive--; }
     }
-    if (req.method === 'POST' && req.url === '/rpc') {
+    if (req.method === 'GET' && req.url === '/chains') {
+      return sendJson(res, 200, { v: 1, default: 'bsc', mainnetWrites: MAINNET_WRITES, chains: Object.fromEntries(Object.entries(CHAINS).map(([k, c]) => [k, { chainId: c.chainId, testnet: c.testnet, upstream: new URL(c.rpc).host, writesAllowed: c.testnet || MAINNET_WRITES, ...perChain[k] }])), greenfield: { upstream: new URL(GF_API).host, ...gfStat } });
+    }
+    if (req.method === 'GET' && req.url.startsWith('/greenfield/')) {
+      const path = decodeURIComponent(req.url.split('?')[0]);
+      let target, shape;
+      for (const [re, to, sh] of GF_ROUTES) { const m = re.exec(path); if (m) { target = to(m); shape = sh; break; } }
+      if (!target) return sendJson(res, 404, { error: 'unknown greenfield route', routes: ['/greenfield/latest', '/greenfield/sps', '/greenfield/bucket/<name>', '/greenfield/objects/<bucket>', '/greenfield/object/<bucket>/<object>'] });
+      let r, text; const t0 = Date.now();
+      gfStat.requests++;
+      await acquire();
+      try {
+        r = await mfetch(GF_API + target, { signal: AbortSignal.timeout(45000) });
+        text = await r.text();
+        lastOkAt = Date.now(); hbFails = 0; rpcFails = 0; firstFailAt = 0;
+      } finally { release(); }
+      gfStat.lastMs = Date.now() - t0; if (r.status === 200) gfStat.ok++;
+      let data; try { data = JSON.parse(text); } catch { data = { raw: text.slice(0, 500) }; }
+      if (r.status === 200 && shape) { try { data = shape(data); } catch {} }
+      return sendJson(res, r.status, { v: 1, via: 'nym-mixnet', network: 'greenfield-mainnet', upstream: new URL(GF_API).host, ms: gfStat.lastMs, data });
+    }
+    if (req.method === 'POST' && (req.url === '/rpc' || req.url.startsWith('/rpc?') || req.url.startsWith('/rpc/'))) {
+      const u = new URL(req.url, 'http://x');
+      const chainName = (u.pathname.startsWith('/rpc/') ? u.pathname.slice(5) : u.searchParams.get('chain')) || 'bsc';
+      const chain = Object.hasOwn(CHAINS, chainName) ? CHAINS[chainName] : null;
+      if (!chain) return sendJson(res, 400, { error: `unknown chain '${chainName.slice(0, 40)}'`, chains: Object.keys(CHAINS) });
       const raw = await readBody(req);
-      // forward the JSON-RPC body verbatim to BSC over the mixnet
+      // write policy: broadcasting signed transactions is open on testnets only (unless opted in)
+      let isWrite = false;
+      if (raw.includes('eth_send')) {
+        let j; try { j = JSON.parse(raw); } catch { j = null; }
+        const calls = Array.isArray(j) ? j : j ? [j] : [];
+        isWrite = calls.some((c) => c && WRITE_METHODS.has(c.method));
+        if (isWrite && !chain.testnet && !MAINNET_WRITES) {
+          const err = (c) => ({ jsonrpc: '2.0', id: c && c.id !== undefined ? c.id : null, error: { code: -32601, message: `transaction broadcast is disabled on ${chainName} in this deployment; use chain=bsc-testnet or opbnb-testnet, or run your own mixrpc with MIXRPC_MAINNET_WRITES=1` } });
+          return sendJson(res, 200, Array.isArray(j) ? calls.map(err) : err(calls[0]));
+        }
+      }
+      const st = perChain[chainName]; st.requests++; if (isWrite) st.writes++;
+      const t0 = Date.now();
+      // forward the JSON-RPC body verbatim to the chosen upstream over the mixnet
       let r, text;
       await acquire();
       try {
-        r = await mfetch(BSC_RPC, {
+        r = await mfetch(chain.rpc, {
           method: 'POST',
           headers: { 'content-type': 'application/json' },
           body: raw,
@@ -87,7 +151,8 @@ const server = http.createServer(async (req, res) => {
         if (++rpcFails >= 5 && Date.now() - firstFailAt > 30000) die('5 consecutive mixnet failures over 30s');
         throw e;
       } finally { release(); }
-      res.writeHead(r.status, { 'content-type': 'application/json' });
+      st.lastMs = Date.now() - t0; if (r.status === 200) st.ok++;
+      res.writeHead(r.status, { 'content-type': 'application/json', 'x-mixrpc-chain': chainName, 'x-mixrpc-chain-id': String(chain.chainId) });
       return res.end(text);
     }
     sendJson(res, 404, { error: 'not found' });

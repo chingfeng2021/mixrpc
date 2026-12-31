@@ -1,17 +1,17 @@
 {
-  "generated": "2026-12-30T21:05:08.921Z",
+  "generated": "2026-12-31T21:06:41.406Z",
   "window": [
     "2026-12-28T12:05:19.172Z",
-    "2026-12-30T21:03:36.984Z"
+    "2026-12-31T21:04:58.548Z"
   ],
-  "sessions": 44,
-  "sessionsOk": 40,
-  "requests": 712,
-  "requestsOk": 710,
-  "distinctExitIps": 37,
-  "distinctExitCountries": 21,
+  "sessions": 48,
+  "sessionsOk": 44,
+  "requests": 812,
+  "requestsOk": 810,
+  "distinctExitIps": 41,
+  "distinctExitCountries": 22,
   "countries": {
-    "Belgium": 1,
+    "Belgium": 3,
     "France": 3,
     "Singapore": 2,
     "Taiwan": 1,
@@ -19,7 +19,7 @@
     "Germany": 2,
     "Finland": 3,
     "Czechia": 3,
-    "Netherlands": 7,
+    "Netherlands": 8,
     "United Kingdom": 2,
     "India": 1,
     "Canada": 2,
@@ -31,107 +31,108 @@
     "United States": 2,
     "Poland": 1,
     "Serbia": 1,
-    "Latvia": 1
+    "Latvia": 1,
+    "South Africa": 1
   },
   "exitEqualsDirect": 0,
   "guardLeaks": 0,
   "guardAppConnects": 0,
   "setupMs": {
-    "median": 7124,
-    "p90": 9250,
+    "median": 7158,
+    "p90": 8804,
     "max": 11671
   },
   "flows": [
     {
       "flow": "rpc_blockNumber",
-      "n": 120,
-      "ok": 120,
-      "directMed": 359,
-      "coldMed": 5982,
+      "n": 132,
+      "ok": 132,
+      "directMed": 352,
+      "coldMed": 6202,
       "warmMed": 696,
       "warmP90": 951
     },
     {
       "flow": "rpc_eth_call",
-      "n": 120,
-      "ok": 120,
+      "n": 132,
+      "ok": 132,
       "directMed": 73,
-      "coldMed": 722,
+      "coldMed": 743,
       "warmMed": 726,
       "warmP90": 1236
     },
     {
       "flow": "rpc_getBalance",
-      "n": 120,
-      "ok": 120,
+      "n": 132,
+      "ok": 132,
       "directMed": 72,
       "coldMed": 711,
-      "warmMed": 685,
+      "warmMed": 688,
       "warmP90": 1086
     },
     {
       "flow": "opbnb_blockNumber",
-      "n": 30,
-      "ok": 30,
-      "directMed": 280,
-      "coldMed": 6250,
-      "warmMed": 686,
-      "warmP90": 891
+      "n": 42,
+      "ok": 42,
+      "directMed": 292,
+      "coldMed": 6324,
+      "warmMed": 755,
+      "warmP90": 950
     },
     {
       "flow": "testnet_sendRawTx",
-      "n": 30,
-      "ok": 30,
-      "directMed": 380,
-      "coldMed": 6181,
-      "warmMed": 819,
-      "warmP90": 1016
+      "n": 42,
+      "ok": 42,
+      "directMed": 364,
+      "coldMed": 6726,
+      "warmMed": 869,
+      "warmP90": 1384
     },
     {
       "flow": "greenfield_latest",
-      "n": 30,
-      "ok": 30,
+      "n": 42,
+      "ok": 42,
       "directMed": 301,
-      "coldMed": 6184,
-      "warmMed": 906,
-      "warmP90": 1254
+      "coldMed": 6421,
+      "warmMed": 919,
+      "warmP90": 1903
     },
     {
       "flow": "https_get",
-      "n": 120,
-      "ok": 120,
+      "n": 132,
+      "ok": 132,
       "directMed": 81,
-      "coldMed": 6191,
+      "coldMed": 6251,
       "warmMed": 821,
-      "warmP90": 1333
+      "warmP90": 2107
     },
     {
       "flow": "dns",
-      "n": 120,
-      "ok": 118,
+      "n": 132,
+      "ok": 130,
       "directMed": null,
       "coldMed": null,
-      "warmMed": 2857,
-      "warmP90": 5719
+      "warmMed": 2868,
+      "warmP90": 5720
     },
     {
       "flow": "wss_newHeads",
-      "n": 22,
-      "ok": 22,
-      "directMed": 585,
-      "coldMed": 6637,
+      "n": 26,
+      "ok": 26,
+      "directMed": 566,
+      "coldMed": 6865,
       "warmMed": null,
       "warmP90": null,
       "wss": {
-        "openMed": 5001,
-        "directOpenMed": 233,
-        "heads": 111,
-        "perHeadMed": 448
+        "openMed": 5576,
+        "directOpenMed": 235,
+        "heads": 131,
+        "perHeadMed": 439
       }
     }
   ],
   "tunnelDeaths": {
-    "n": 4,
+    "n": 5,
     "medianUpSec": 1385,
     "minUpSec": 66,
     "maxUpSec": 6497,
